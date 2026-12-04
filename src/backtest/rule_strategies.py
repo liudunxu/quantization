@@ -649,7 +649,7 @@ class TrendMAStrategy(Strategy):
         close = df["close"]
         ma = close.rolling(self.ma_period).mean()
         above = close > ma
-        prev_above = above.shift(1).fillna(False)
+        prev_above = above.shift(1).fillna(False).astype(bool)
         signals[above & ~prev_above] = 1   # cross up -> enter
         signals[~above & prev_above] = -1  # cross down -> exit
         return signals
