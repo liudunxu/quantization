@@ -27,7 +27,10 @@ class YFinanceProvider(BaseDataProvider):
         """Convert stock code to yfinance format.
 
         A-share SH suffix -> SS (yfinance uses .SS for Shanghai)
+        HSTECH.HK -> ^HSTECH (Yahoo index symbol)
         """
+        if stock_code == "HSTECH.HK":
+            return "^HSTECH"
         if stock_code.endswith(".SH"):
             return stock_code.replace(".SH", ".SS")
         return stock_code

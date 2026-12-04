@@ -30,6 +30,27 @@ STOCK_NAMES = {
     "600362.SH": "江西铜业",
     "000807.SZ": "云铝股份",
     "000792.SZ": "盐湖股份",
+    "603893.SH": "瑞芯微",
+    "688825.SH": "长鑫科技",
+    "688012.SH": "中微公司",
+    "688525.SH": "佰维存储",
+    "600031.SH": "三一重工",
+    "002714.SZ": "牧原股份",
+    "688256.SH": "寒武纪",
+    "600584.SH": "长电科技",
+    "688041.SH": "海光信息",
+    "688158.SH": "优刻得",
+    "000338.SZ": "潍柴动力",
+    "002428.SZ": "云南锗业",
+    "688795.SH": "摩尔线程",
+    "688775.SH": "影石创新",
+    "513310.SH": "中韩半导体ETF",
+    "588080.SH": "科创50ETF",
+    "518880.SH": "黄金ETF",
+    "159302.SZ": "港股高股息ETF",
+    "513500.SH": "标普500ETF",
+    "513050.SH": "中概互联网ETF",
+    "159305.SZ": "储能电池ETF",
     "HSTECH.HK": "恒生科技指数",
     "9988.HK": "阿里巴巴",
     "1024.HK": "快手",
@@ -41,16 +62,22 @@ STOCK_NAMES = {
     "9880.HK": "优必选",
     "0700.HK": "腾讯控股",
     "2097.HK": "蜜雪集团",
-    "9868.HK": "小鹏汽车",
+    "9868.HK": "小鹏集团",
     "9863.HK": "零跑汽车",
     "1357.HK": "美图",
     "0100.HK": "MiniMax",
     "6082.HK": "壁仞科技",
     "2577.HK": "英诺赛科",
     "2020.HK": "安踏体育",
-    "0522.HK": "ASM太平洋",
-    "1347.HK": "华虹半导体",
-    "9626.HK": "贝壳-W",
+    "0522.HK": "ASMPT",
+    "1347.HK": "华虹宏力",
+    "9626.HK": "哔哩哔哩",
+    "1385.HK": "上海复旦",
+    "2513.HK": "智谱",
+    "9987.HK": "百胜中国",
+    "2015.HK": "理想汽车",
+    "3896.HK": "金山云",
+    "6613.HK": "蓝思科技",
     "AMZN": "亚马逊",
     "MSFT": "微软",
     "TSLA": "特斯拉",
@@ -99,6 +126,12 @@ class StockInfoResolver:
     @staticmethod
     def resolve(stock_code: str) -> StockInfo:
         stock_code = stock_code.upper().strip()
+
+        # Index aliases that don't fit the numeric patterns
+        if stock_code == "HSTECH.HK":
+            return StockInfo(
+                code=stock_code, market='hk_share', exchange='HK', symbol='HSTECH'
+            )
 
         a_share_match = re.match(r'^(\d{6})\.(SZ|SH)$', stock_code)
         if a_share_match:
