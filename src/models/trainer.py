@@ -788,6 +788,23 @@ class StockTradingModel:
 
         return list(zip(pred_classes.tolist(), confidences.tolist()))
 
+    def predict_proba_batch(self, df: pd.DataFrame) -> np.ndarray:
+        """Averaged class probabilities for every row, columns [sell, hold, buy].
+
+        Needed for direction prediction and probability calibration.
+        """
+        if len(self.models) == 0:
+            raise ValueError("Model not trained")
+        X = self._prepare_features(df)
+        avg = np.mean([m.predict_proba(X) for m in self.models], axis=0)
+        classes = getattr(self.models[0], "classes_", np.arange(avg.shape[1]))
+        out = np.zeros((len(X), 3))
+        for j, cls in enumerate(classes):
+            c = int(cls)
+            if c in (0, 1, 2):
+                out[:, c] = avg[:, j]
+        return out
+
     def predict_scores(self, df: pd.DataFrame) -> np.ndarray:
         """Continuous cross-sectional score per row: buy_prob - sell_prob.
 
