@@ -319,7 +319,7 @@ class StockTradingModel:
             importance_df["importance_norm"] = importance_df["importance"] / importance_df["importance"].max()
         else:
             importance_df["importance_norm"] = 0
-            
+
         if importance_df["ic_score"].max() > 0:
             importance_df["ic_norm"] = importance_df["ic_score"] / importance_df["ic_score"].max()
         else:
@@ -327,7 +327,7 @@ class StockTradingModel:
 
         # Combined score: 60% CatBoost importance + 40% IC score
         importance_df["raw_score"] = (
-            0.6 * importance_df["importance_norm"] + 
+            0.6 * importance_df["importance_norm"] +
             0.4 * importance_df["ic_norm"]
         )
 
@@ -597,7 +597,7 @@ class StockTradingModel:
         # Train ensemble of models with hyperparameter diversity
         self.models = []
         n_samples = len(train_data)
-        
+
         # Define diverse hyperparameter configurations for ensemble
         hyperparam_configs = [
             {"depth": self.depth, "learning_rate": self.learning_rate, "l2_leaf_reg": self.l2_leaf_reg},
@@ -610,7 +610,7 @@ class StockTradingModel:
         for i in range(self.n_estimators):
             # Use different random seed for each model
             model_seed = self.random_seed + i * 111  # Spread out seeds
-            
+
             # Get hyperparameter configuration for this model
             config_idx = i % len(hyperparam_configs)
             hp_config = hyperparam_configs[config_idx]
@@ -742,6 +742,27 @@ class StockTradingModel:
         pred_classes = pred_classes - 1
 
         return list(zip(pred_classes.tolist(), confidences.tolist()))
+
+    def predict_scores(self, df: pd.DataFrame) -> np.ndarray:
+        """Continuous cross-sectional score per row: buy_prob - sell_prob.
+
+        Unlike predict_batch (argmax), this preserves the probability spread
+        so stocks can be RANKED against each other for portfolio selection.
+        """
+        if len(self.models) == 0:
+            raise ValueError("Model not trained")
+
+        X = self._prepare_features(df)
+        avg = np.mean([m.predict_proba(X) for m in self.models], axis=0)
+        classes = getattr(self.models[0], "classes_", np.arange(avg.shape[1]))
+        buy = np.zeros(len(X))
+        sell = np.zeros(len(X))
+        for j, cls in enumerate(classes):
+            if int(cls) == 2:
+                buy = avg[:, j]
+            elif int(cls) == 0:
+                sell = avg[:, j]
+        return buy - sell
 
     def predict_proba(self, df: pd.DataFrame) -> Dict[str, float]:
         """Get prediction probabilities for all classes (averaged across ensemble)."""
