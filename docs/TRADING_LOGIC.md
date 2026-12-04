@@ -238,6 +238,9 @@ flowchart LR
 | 每日信号 | https://liudunxu.github.io/quantization | Actions 交易日 06:30 自动扫描→Pages |
 
 - Web UI 股票列表动态读 `/watchlist`（联动 `stocks.txt`）；支持按方向/置信度排序。
+- **市场状态 + 建议仓位**（组合趋势风控，实测最稳优势）已产品化：
+  - `scripts/market_regime.py` 按市场算等权篮子相对 MA50/100/200 的多空 + 0/100 建议仓位。
+  - 每日信号页顶部横幅展示；交互应用经 `/market-regime` API（缓存 1h、启动预热、并发去重）展示。
 - 详见 `RENDER_DEPLOY.md`。
 
 ---
@@ -254,6 +257,8 @@ flowchart LR
 | `src/risk/manager.py` | 持仓账本 / 仓位 / 止损 |
 | `scripts/decide.py` | 综合决策（多策略投票） |
 | `scripts/predict.py` | 预测 + HTTP API + Web UI |
-| `scripts/scan.py` / `build_report.py` | 每日扫描 / 静态报告 |
+| `scripts/scan.py` / `build_report.py` | 每日扫描 / 静态报告（趋势排序 + 市场状态横幅） |
+| `scripts/market_regime.py` | 市场状态 + 建议仓位（等权篮子趋势风控） |
+| `scripts/trend_backtest.py` | 单股趋势策略 P&L 验证（vs 买入持有） |
 | `scripts/cross_sectional.py` | 横截面回测运行器 |
 | `configs/config.yaml` | 全部生效参数 |
