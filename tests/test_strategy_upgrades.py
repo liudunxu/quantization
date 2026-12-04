@@ -214,6 +214,23 @@ class TestSignalCooldown(unittest.TestCase):
         self.assertEqual(cool.trades[0].action, "buy")
 
 
+class TestTrendMAStrategy(unittest.TestCase):
+    def test_cross_signals_and_hold_between(self):
+        from src.backtest.rule_strategies import TrendMAStrategy
+        # flat 10 (60d) -> rise to 20 (30d) -> fall to 5 (30d)
+        close = np.concatenate([
+            np.full(60, 10.0), np.linspace(10, 20, 30), np.linspace(20, 5, 30)
+        ])
+        df = pd.DataFrame({
+            "date": pd.date_range("2024-01-01", periods=len(close)),
+            "close": close, "open": close, "high": close, "low": close,
+        })
+        sig = TrendMAStrategy(50).generate_signals(df)
+        self.assertGreaterEqual((sig == 1).sum(), 1)   # entered on cross up
+        self.assertGreaterEqual((sig == -1).sum(), 1)  # exited on cross down
+        self.assertGreater((sig == 0).sum(), len(sig) * 0.8)  # mostly holds
+
+
 class TestCurrencyAndCash(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
