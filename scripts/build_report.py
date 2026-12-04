@@ -30,6 +30,8 @@ TEMPLATE = """<!DOCTYPE html>
   table {{ width:100%; border-collapse:collapse; font-size:14px; }}
   th,td {{ padding:8px 10px; text-align:left; border-bottom:1px solid var(--border); }}
   th {{ color:var(--muted); font-size:12px; }}
+  th[data-i] {{ cursor:pointer; user-select:none; white-space:nowrap; }}
+  th[data-i]:hover {{ color:var(--text); }}
   .UP {{ color:var(--up); font-weight:600; }}
   .DOWN {{ color:var(--down); font-weight:600; }}
   .NEUTRAL {{ color:var(--muted); }}
@@ -45,8 +47,40 @@ TEMPLATE = """<!DOCTYPE html>
   <div class="card">
     {table}
   </div>
-  <footer>由 GitHub Actions 每日自动生成 · 交互式查询见项目 README</footer>
+  <footer>由 GitHub Actions 每日自动生成 · 点击表头排序 · 交互式查询见项目 README</footer>
 </div>
+<script>
+(function() {{
+  const table = document.querySelector('table');
+  if (!table) return;
+  const ths = table.querySelectorAll('th[data-i]');
+  let sortI = 3, desc = true;  // 默认: 置信度降序
+  function apply() {{
+    const tbody = table.tBodies[0];
+    const rows = Array.from(tbody.rows);
+    rows.sort((a, b) => {{
+      const av = a.cells[sortI].dataset.v, bv = b.cells[sortI].dataset.v;
+      const an = parseFloat(av), bn = parseFloat(bv);
+      const cmp = (!isNaN(an) && !isNaN(bn)) ? an - bn
+        : String(av).localeCompare(String(bv), 'zh');
+      return desc ? -cmp : cmp;
+    }});
+    rows.forEach(r => tbody.appendChild(r));
+    ths.forEach(th => {{
+      const i = +th.dataset.i;
+      th.textContent = th.textContent.replace(/ [↑↓⇅]$/, '')
+        + (i === sortI ? (desc ? ' ↓' : ' ↑') : ' ⇅');
+    }});
+  }}
+  ths.forEach(th => th.addEventListener('click', () => {{
+    const i = +th.dataset.i;
+    if (i === sortI) desc = !desc;
+    else {{ sortI = i; desc = (i === 2 || i === 3 || i === 4); }}
+    apply();
+  }}));
+  apply();
+}})();
+</script>
 </body>
 </html>
 """
@@ -64,6 +98,7 @@ def build(rows, generated, target):
     else:
         rows = sorted(rows, key=lambda r: r.get("confidence", 0), reverse=True)
         body = []
+        dir_rank = {"UP": 2, "NEUTRAL": 1, "DOWN": 0}
         for r in rows:
             d = (r.get("direction") or "NEUTRAL").upper()
             conf = r.get("confidence", 0)
@@ -71,18 +106,23 @@ def build(rows, generated, target):
             price_str = f"{price:.2f}" if price is not None else "-"
             factors = "；".join((r.get("bullish_factors") or [])[:2]) if d == "UP" \
                 else "；".join((r.get("bearish_factors") or [])[:2])
+            code, name = r.get("stock_code", ""), r.get("stock_name", "")
+            target = r.get("target_date", "")
             body.append(
-                f"<tr><td>{r.get('stock_code','')}</td>"
-                f"<td>{r.get('stock_name','')}</td>"
-                f"<td class='{d}'>{dir_text(d)}</td>"
-                f"<td>{conf:.0%}</td>"
-                f"<td>{price_str}</td>"
-                f"<td>{r.get('target_date','')}</td>"
+                f"<tr><td data-v='{code}'>{code}</td>"
+                f"<td data-v='{name}'>{name}</td>"
+                f"<td data-v='{dir_rank.get(d, 1)}' class='{d}'>{dir_text(d)}</td>"
+                f"<td data-v='{conf}'>{conf:.0%}</td>"
+                f"<td data-v='{price if price is not None else -1}'>{price_str}</td>"
+                f"<td data-v='{target}'>{target}</td>"
                 f"<td class='factors'>{factors}</td></tr>"
             )
         table = (
-            "<table><thead><tr><th>代码</th><th>名称</th><th>方向</th>"
-            "<th>置信度</th><th>现价</th><th>目标日</th><th>主要因素</th>"
+            "<table><thead><tr>"
+            "<th data-i='0'>代码</th><th data-i='1'>名称</th>"
+            "<th data-i='2'>方向</th><th data-i='3'>置信度</th>"
+            "<th data-i='4'>现价</th><th data-i='5'>目标日</th>"
+            "<th>主要因素</th>"
             "</tr></thead><tbody>" + "".join(body) + "</tbody></table>"
         )
     return TEMPLATE.format(date=generated[:10], generated=generated,
