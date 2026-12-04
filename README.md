@@ -2,6 +2,9 @@
 
 基于机器学习的股票交易决策系统，支持A股、港股、美股。
 
+> 📐 **当前完整交易逻辑（流程图 + 生效参数 + 实验结论）见 [docs/TRADING_LOGIC.md](docs/TRADING_LOGIC.md)**
+> 🚀 免费部署见 [RENDER_DEPLOY.md](RENDER_DEPLOY.md)
+
 ## 功能特性
 
 - **多维度特征工程**：基本面、行业数据、大盘信息、技术指标、时序特征、市场情绪
