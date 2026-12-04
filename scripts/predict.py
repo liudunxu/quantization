@@ -728,7 +728,17 @@ def main():
 
 
 _executor = ThreadPoolExecutor(max_workers=8)
-_regime_cache = {"data": None, "ts": 0.0}  # market regime cached 1h
+_regime_cache = {"data": None, "ts": 0.0, "future": None}  # market regime cached 1h
+
+
+def _regime_worker():
+    # cache inside the worker so a timed-out/disconnected request still populates it
+    from scripts.market_regime import compute_market_regime
+
+    data = compute_market_regime()
+    _regime_cache["data"] = data
+    _regime_cache["ts"] = time.time()
+    return data
 
 
 def start_server(host: str = "127.0.0.1", port: int = 8000):
@@ -790,18 +800,14 @@ def start_server(host: str = "127.0.0.1", port: int = 8000):
 
         The validated risk-management edge: equal-weight basket vs MA50.
         """
-        import time as _t
-
-        from scripts.market_regime import compute_market_regime
-
-        now = _t.time()
+        now = time.time()
         if _regime_cache["data"] is not None and now - _regime_cache["ts"] < 3600:
             return _regime_cache["data"]
-        loop = asyncio.get_event_loop()
-        data = await loop.run_in_executor(_executor, compute_market_regime)
-        _regime_cache["data"] = data
-        _regime_cache["ts"] = now
-        return data
+        fut = _regime_cache["future"]
+        if fut is None or fut.done():
+            fut = _executor.submit(_regime_worker)
+            _regime_cache["future"] = fut
+        return await asyncio.wrap_future(fut)
 
     @app.get("/")
     async def web_ui():
@@ -989,6 +995,8 @@ def start_server(host: str = "127.0.0.1", port: int = 8000):
     print(f"  Stocks : http://{host}:{port}/stocks?zone=cn")
     print()
 
+    # pre-warm regime cache so the first page load doesn't wait for the basket compute
+    _regime_cache["future"] = _executor.submit(_regime_worker)
     uvicorn.run(app, host=host, port=port, log_level="info")
 
 

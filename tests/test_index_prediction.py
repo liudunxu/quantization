@@ -124,5 +124,65 @@ class TestIndexPredictionIntegration(unittest.TestCase):
             sys.argv = old_argv
 
 
+class TestRegimeCache(unittest.TestCase):
+    """Market-regime endpoint caches inside the worker and dedupes concurrent calls."""
+
+    def setUp(self):
+        import scripts.predict as p
+
+        self.p = p
+        self._saved = dict(p._regime_cache)
+        p._regime_cache.update(data=None, ts=0.0, future=None)
+
+    def tearDown(self):
+        self.p._regime_cache.update(self._saved)
+
+    def test_worker_populates_cache_even_if_request_drops(self):
+        from unittest.mock import patch
+
+        fake = {"markets": {"A股": {"regime": "bull"}}}
+        with patch("scripts.market_regime.compute_market_regime", return_value=fake):
+            out = self.p._regime_worker()
+        self.assertEqual(out, fake)
+        # cache written by the worker itself, not by the awaiting request
+        self.assertEqual(self.p._regime_cache["data"], fake)
+        self.assertGreater(self.p._regime_cache["ts"], 0)
+
+    def test_endpoint_dedupes_concurrent_and_hits_cache(self):
+        import asyncio
+        import threading
+        from unittest.mock import patch
+
+        calls = []
+        gate = threading.Event()
+
+        def fake_compute():
+            calls.append(1)
+            gate.wait(5)
+            return {"markets": {"A股": {"regime": "bull"}}}
+
+        captured = {}
+        with patch("scripts.market_regime.compute_market_regime", side_effect=fake_compute), \
+             patch("uvicorn.run", lambda app, **kw: captured.update(app=app)):
+            self.p.start_server()  # pre-warm submits the worker (blocks on gate)
+
+        endpoint = next(r.endpoint for r in captured["app"].routes
+                        if getattr(r, "path", "") == "/market-regime")
+
+        async def scenario():
+            t1 = asyncio.create_task(endpoint())
+            t2 = asyncio.create_task(endpoint())
+            await asyncio.sleep(0.2)  # both in flight while compute is blocked
+            gate.set()
+            r1, r2 = await t1, await t2
+            r3 = await endpoint()  # fresh cache, no recompute
+            return r1, r2, r3
+
+        r1, r2, r3 = asyncio.run(scenario())
+        self.assertEqual(len(calls), 1)  # pre-warm + 2 concurrent + 1 cached = 1 compute
+        self.assertEqual(r1, r2)
+        self.assertEqual(r1, r3)
+
+
 if __name__ == "__main__":
     unittest.main()
