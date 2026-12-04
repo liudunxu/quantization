@@ -215,7 +215,7 @@ async function loadRegime() {
       const color = bull ? "var(--up)" : "var(--down)";
       const state = bull ? "多头" : "空头";
       const gap = m.gap50 != null ? `MA50 ${(m.gap50*100).toFixed(1)}%` : "MA50 n/a";
-      return `<div class="kv"><div class="k">${g}（${m.n||0}只篮子）</div>
+      return `<div class="kv"><div class="k">${g}（${m.contributing||m.n||0}只篮子）</div>
         <div class="v" style="color:${color}">${state} · 建议仓位 ${(m.suggested_exposure*100).toFixed(0)}%</div>
         <div style="font-size:12px;color:var(--muted)">${gap} · ${m.trend_strength||0}/3 均线上方</div></div>`;
     }).join("");

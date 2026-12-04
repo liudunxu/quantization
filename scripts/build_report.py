@@ -106,7 +106,7 @@ def regime_banner(regime):
         gap_str = f"MA50 {gap:+.1%}" if gap is not None else "MA50 n/a"
         strength = m.get("trend_strength", 0)
         cards.append(
-            f"<div class='kv'><div class='k'>{g}（{m.get('n', 0)}只篮子）</div>"
+            f"<div class='kv'><div class='k'>{g}（{m.get('contributing', m.get('n', 0))}只篮子）</div>"
             f"<div class='v {cls}'>{state} · 建议仓位 {exp:.0%}</div>"
             f"<div style='font-size:12px;color:var(--muted)'>{gap_str} · {strength}/3 均线上方</div></div>"
         )

@@ -34,12 +34,21 @@ def basket_regime(dfs):
         s = df.set_index(pd.to_datetime(df["date"]))["close"]
         close[c] = s[~s.index.duplicated(keep="last")]
     close = close.reindex(dates).ffill()
-    norm = close.div(close.iloc[0])
+    # Normalize each stock at its OWN first valid close. Dividing by the
+    # union's first row NaNs out every stock whose history starts later, and
+    # mean(axis=1) then silently drops it — the "basket" would reflect only
+    # the 1-2 stocks with the longest history and flip with the data source.
+    base = close.apply(lambda s: s.loc[s.first_valid_index()])
+    norm = close.div(base, axis=1)
     basket = norm.mean(axis=1).dropna()
     if len(basket) < 60:
         return None
     last = basket.iloc[-1]
-    out = {"n": len(dfs), "basket": float(last)}
+    out = {
+        "n": len(dfs),
+        "contributing": int(norm.iloc[-1].notna().sum()),
+        "basket": float(last),
+    }
     above_count = 0
     for L in (50, 100, 200):
         ma = basket.rolling(L).mean()
@@ -100,7 +109,7 @@ def main():
     for g, reg in result["markets"].items():
         print(f"{g}: {reg['regime']} (MA50 {reg.get('ma50')}, "
               f"gap {reg.get('gap50', 0):+.1%}) -> 建议仓位 {reg['suggested_exposure']:.0%} "
-              f"[{reg['trend_strength']}/3 均线上方]")
+              f"[{reg['trend_strength']}/3 均线上方, 有效 {reg.get('contributing', reg['n'])}/{reg['n']} 只]")
 
     if args.out:
         Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=2))

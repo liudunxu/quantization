@@ -2,6 +2,7 @@
 
 import logging
 import socket
+import threading
 import time
 from typing import Optional
 
@@ -10,6 +11,10 @@ import pandas as pd
 from .base import BaseDataProvider
 
 logger = logging.getLogger(__name__)
+
+# baostock keeps one global session: concurrent login/logout calls corrupt it
+# ("logout failed!" then "用户未登录" on the next query). Serialize access.
+_BS_LOCK = threading.Lock()
 
 # Lazy import baostock
 _baostock = None
@@ -92,6 +97,17 @@ class BaostockProvider(BaseDataProvider):
         retry_count: int = 3,
         retry_delay: float = 1.0,
     ) -> pd.DataFrame:
+        """Fetch stock data from BaoStock (serialized: one global session)."""
+        with _BS_LOCK:
+            return self._fetch_serialized(stock_code, days, retry_count, retry_delay)
+
+    def _fetch_serialized(
+        self,
+        stock_code: str,
+        days: int = 120,
+        retry_count: int = 3,
+        retry_delay: float = 1.0,
+    ) -> pd.DataFrame:
         """Fetch stock data from BaoStock.
 
         Args:
@@ -142,17 +158,30 @@ class BaostockProvider(BaseDataProvider):
 
                 # Query historical data with socket timeout. Logout in
                 # finally so a mid-query exception cannot leak the session.
+                def _query():
+                    return bs.query_history_k_data_plus(
+                        code,
+                        "date,open,high,low,close,volume",
+                        start_date=start_date,
+                        end_date=end_date,
+                        frequency="d",
+                        adjustflag=self.adjustflag,
+                    )
+
                 try:
                     socket.setdefaulttimeout(15)
                     try:
-                        rs = bs.query_history_k_data_plus(
-                            code,
-                            "date,open,high,low,close,volume",
-                            start_date=start_date,
-                            end_date=end_date,
-                            frequency="d",
-                            adjustflag=self.adjustflag,
-                        )
+                        rs = _query()
+                        if rs.error_code != "0" and "未登录" in rs.error_msg:
+                            # A failed logout leaves the global session broken;
+                            # re-login once instead of losing this stock.
+                            logger.warning(f"[{self.name}] session lost, re-login")
+                            try:
+                                bs.logout()
+                            except Exception:
+                                pass
+                            bs.login()
+                            rs = _query()
                     finally:
                         socket.setdefaulttimeout(old_timeout)
 
