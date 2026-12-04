@@ -32,9 +32,43 @@ def _get_akshare():
 class AKShareProvider(BaseDataProvider):
     """AKShare data provider for Chinese A-shares and HK stocks."""
 
+    # Eastmoney push2 rate-limits by IP. Retrying into the ban extends it
+    # (first hit ~5min, repeated hits 40min+), so pause the whole provider
+    # and let the fetcher fall through to the next source instead.
+    _cooldown_until = 0.0
+    _last_call = 0.0
+    _MIN_INTERVAL = 0.4
+    _COOLDOWN_SECONDS = 300
+
     def __init__(self):
         """Initialize AKShare provider."""
         self._name = "akshare"
+
+    def _throttle(self, stock_code: str) -> bool:
+        """Rate-limit guard. Returns False when the caller should skip akshare."""
+        now = time.time()
+        if now < type(self)._cooldown_until:
+            logger.warning(
+                f"[{self.name}] rate-limited, skipping {stock_code} "
+                f"({int(type(self)._cooldown_until - now)}s cooldown left)"
+            )
+            return False
+        wait = self._MIN_INTERVAL - (now - type(self)._last_call)
+        if wait > 0:
+            time.sleep(wait)
+        type(self)._last_call = time.time()
+        return True
+
+    def _note_error(self, error: str) -> bool:
+        """True when the error is an IP rate limit (start cooldown, stop retrying)."""
+        if "限流" in error or "push2" in error:
+            type(self)._cooldown_until = time.time() + self._COOLDOWN_SECONDS
+            logger.error(
+                f"[{self.name}] IP rate limited; pausing akshare for "
+                f"{self._COOLDOWN_SECONDS}s and falling back to other providers"
+            )
+            return True
+        return False
 
     @property
     def name(self) -> str:
@@ -74,6 +108,9 @@ class AKShareProvider(BaseDataProvider):
 
         if exchange is None:
             logger.warning(f"[{self.name}] Unknown exchange for {stock_code}")
+            return pd.DataFrame()
+
+        if not self._throttle(stock_code):
             return pd.DataFrame()
 
         last_error = None
@@ -161,6 +198,8 @@ class AKShareProvider(BaseDataProvider):
 
             except Exception as e:
                 last_error = str(e)
+                if self._note_error(last_error):
+                    break
                 logger.warning(
                     f"[{self.name}] Attempt {attempt + 1}/{retry_count} "
                     f"failed for {stock_code}: {last_error}. Retrying..."
