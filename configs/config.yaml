@@ -93,7 +93,3 @@ cache:
   backend: "auto"
   # TTL in hours for cached features
   ttl_hours: 24
-
-logging:
-  level: "INFO"
-  file: "logs/trading.log"

@@ -27,8 +27,15 @@ uv run python scripts/predict.py --serve
 # 浏览器打开 http://localhost:8000/
 ```
 
-页面支持单股预测、批量扫描、置信度排序。免费在线部署（Hugging Face Spaces /
-Render）见 [RENDER_DEPLOY.md](RENDER_DEPLOY.md)。
+页面支持单股预测、批量扫描、趋势排序、市场状态横幅。免费在线部署（Render）见
+[RENDER_DEPLOY.md](RENDER_DEPLOY.md)。
+
+在线产品：
+- 交互应用 https://quantization.onrender.com （单股预测 + 批量扫描 + 市场状态）
+- 每日信号 https://liudunxu.github.io/quantization （交易日 06:30 自动更新）
+
+**先读 [docs/TRADING_LOGIC.md](docs/TRADING_LOGIC.md)**：当前生效逻辑 + 实测结论
+（ML 对单股方向无优势；趋势 MA50 更准；稳健优势在组合趋势风控）。
 
 ### 方式一：使用 uv（推荐）
 
@@ -45,7 +52,7 @@ uv sync
 uv run python scripts/decide.py --stock 000001.SZ
 
 # 运行回测脚本
-uv run python scripts/backtest.py --stock 000001.SZ --days 30
+uv run python scripts/backtest.py --stock 000001.SZ --backtest-days 30
 ```
 
 ### 方式二：使用 pip
@@ -104,13 +111,13 @@ python scripts/decide.py --stock 0700.HK --train-days 200 --backtest-days 30 --r
 
 ```bash
 # 基础用法
-python scripts/backtest.py --stock 000001.SZ --days 30
+python scripts/backtest.py --stock 000001.SZ --backtest-days 30
 
 # 自定义参数
-python scripts/backtest.py --stock 0700.HK --days 30 --train-days 200 --initial-cash 100000
+python scripts/backtest.py --stock 0700.HK --backtest-days 30 --train-days 200 --initial-cash 100000
 
 # 导出结果
-python scripts/backtest.py --stock 000001.SZ --days 30 --output results.csv
+python scripts/backtest.py --stock 000001.SZ --backtest-days 30 --output results.csv
 ```
 
 ### 3. 参数优化
@@ -142,28 +149,9 @@ python scripts/explore_params.py --stock 000001.SZ --dry-run
 
 **预测场景参数优化：**
 
-针对 `predict.py` 进行参数优化，包括 forward_days、threshold、模型参数、信号权重和策略叠加：
-
 ```bash
-# 优化预测参数（默认场景）
 python scripts/explore_params.py --stock 000001.SZ --scenario prediction
-
-# 激进场景（更多信号）
-python scripts/explore_params.py --stock 000001.SZ --scenario prediction --threshold 0.003
-
-# 保守场景（更高准确率）
-python scripts/explore_params.py --stock 000001.SZ --scenario prediction --threshold 0.01
-
-# 更长训练周期
-python scripts/explore_params.py --stock 000001.SZ --scenario prediction --train-days 500 --backtest-days 60
 ```
-
-**优化内容：**
-- `forward_days`: 1/2/3/5 天预测周期
-- `threshold`: 0.003/0.005/0.007/0.01 涨跌阈值
-- 模型参数: iterations/depth/learning_rate 组合
-- 信号权重: ML/技术/动量/趋势/Alpha 权重分配
-- 策略叠加: 评估各规则策略表现，选择最佳组合
 
 ### 4. 涨跌预测
 
@@ -206,96 +194,18 @@ python scripts/predict.py --batch "000001.SZ,0700.HK,AAPL"
 python scripts/predict.py --serve --host 0.0.0.0 --port 8000
 ```
 
-**预测信号源：**
+**信号源与权重：** 见 [docs/TRADING_LOGIC.md](docs/TRADING_LOGIC.md) §5
+（ML / 技术 / 趋势综合 / 情绪 / 规则策略投票；置信度为加权占比，无手工加分）。
 
-| 信号源 | 权重 | 说明 |
-|--------|------|------|
-| ML模型 | 35% | CatBoost集成模型（使用composite labels） |
-| 技术分析 | 25% | 18种技术指标综合判断 |
-| 多时间框架 | 10% | 短期(5日)/中期(20日)/长期(60日)趋势确认 |
-| 动量分析 | 15% | 5/10/20日动量趋势 |
-| 趋势强度 | 10% | ADX趋势强度 + 均线排列 |
-| 超额收益 | 5% | 个股相对市场的Alpha |
-| 策略叠加 | 10% | 15种规则策略投票 |
-| 支撑阻力 | 5% | 接近支撑位/阻力位信号 |
+**实测结论（详见 TRADING_LOGIC §8，勿按置信度高低下注）：**
+- ML 模型对单股方向**无优势**（≈基线），概率集中在 0.5 附近。
+- 单股方向：**价格相对 MA50 的趋势**（20日视角）更准（≈59% vs ML ≈51%）。
+- 唯一稳健优势是**组合趋势风控**（等权篮子 + 趋势择时：Sharpe 1.05→1.40、回撤减半），
+  已产品化为每日页面的「市场状态 + 建议仓位」。
+- 单股趋势交易含成本后跑不赢买入持有（`scripts/trend_backtest.py`）。
 
-**技术指标（共18种）：**
-均线系统、RSI、MACD、布林带、成交量、KDJ动量、ATR波动率、ADX趋势强度、MFI资金流、CCI顺势指标、DMI方向运动、RSI背离、量价背离、Ichimoku云、Williams %R、OBV量能、连续涨跌、支撑阻力
-
-**多时间框架确认机制：**
-- **短期 (5日)**: 基于 momentum_5，反映近期价格动能
-- **中期 (20日)**: 基于 momentum_20 + MA20 斜率，判断中期趋势
-- **长期 (60日)**: 价格相对 MA60 位置，确认长期方向
-- 只有 2/3 时间框架趋势一致时才给出高置信度信号
-
-**置信度校准机制：**
-
-系统会根据模型的实际准确率自动校准置信度，避免过度自信：
-- 置信度下限 = 准确率 × 0.8 (最低35%)
-- 置信度上限 = 准确率 × 2.0 (最高85%)
-
-例如：如果模型准确率为24%，置信度范围为35%-48%
-
-**使用建议：**
-- 关注置信度 > 60% 的信号更可靠
-- 准确率低于30%时，建议仅作为参考
-- 命令行参数优先于数据库中的优化参数
-
-**输出示例：**
-
-```
-============================================================
-  STOCK PREDICTION - 000001.SZ
-============================================================
-
-  Current Price  : 11.08
-  Prediction Date: 2026-04-01
-  Target Date    : 2026-04-02
-
-  ══════════════════════════════════════════════════════
-  预测结果 (PREDICTION RESULT)
-  ══════════════════════════════════════════════════════
-
-  方向 (Direction)  : UP ↑
-  信号 (Signal)     : 看涨 (BULLISH)
-  置信度 (Confidence): 85.0% [高 (HIGH)] ██████████
-
-  ══════════════════════════════════════════════════════
-  ML模型概率分布 (ML Probability Distribution)
-  ══════════════════════════════════════════════════════
-
-  看涨 (UP)   : 72.3% ██████████████
-  持有 (HOLD) : 18.5% ███
-  看跌 (DOWN) :  9.2% █
-
-  ══════════════════════════════════════════════════════
-  信号源分析 (SIGNAL SOURCES)
-  ══════════════════════════════════════════════════════
-
-  ML模型         : ↑ 看涨 (置信度: 72.3%)
-  技术分析       : ↑ 看涨 (置信度: 66.7%)
-  动量分析       : ↑ 看涨 (置信度: 70.0%)
-  趋势强度       : ↑ 看涨 (置信度: 60.0%)
-  超额收益       : → 中性 (置信度: 50.0%)
-
-  ══════════════════════════════════════════════════════
-  模型性能 (MODEL PERFORMANCE)
-  ══════════════════════════════════════════════════════
-
-  评估准确率 (Accuracy)  : 68.5%
-  ML置信度 (ML Conf)     : 72.3%
-
-  ── 看涨(UP)方向 ──
-  Precision (精准率)  : 65.0%
-  Recall (召回率)     : 72.0%
-  F1 Score            : 68.3%
-
-  ── 看跌(DOWN)方向 ──
-  Precision (精准率)  : 70.0%
-  Recall (召回率)     : 58.0%
-  F1 Score            : 63.4%
-============================================================
-```
+**输出包含：** 方向/置信度、ML 三分类概率、各信号源明细、趋势信号（`trend_ma50`、
+`momentum_20d`）、预测窗口终点 `target_date`。
 
 **可优化的策略：**
 - `ma_golden_cross` - 均线金叉策略
@@ -401,12 +311,12 @@ pm.delete_strategy_params('ma_golden_cross', 'hk', '9626.HK')
 | `total_return` | 总收益率 | 最终权益 / 初始资金 - 1 |
 | `sharpe_ratio` | 夏普比率 | (平均收益 - 无风险利率) / 波动率 |
 | `win_rate` | 胜率 | 盈利次数 / 总交易次数 |
-| `composite` | 复合评分 | 0.35×收益 + 0.30×夏普 + 0.20×胜率 + 0.15×回撤 |
+| `composite` | 复合评分 | 0.4×收益 + 0.3×夏普 + 0.2×胜率 − 0.1×回撤（ML 策略 ×1.05） |
 
 ## 项目结构
 
 ```
-quarnt/
+quantization/
 ├── pyproject.toml              # 项目配置和依赖管理 (uv)
 ├── requirements.txt            # pip 依赖文件
 ├── ARCHITECTURE.md             # 技术架构文档
@@ -415,7 +325,6 @@ quarnt/
 ├── cache/
 │   ├── feature_cache.db        # 特征缓存数据库
 │   └── strategy_params.db      # 策略参数数据库
-├── data/                       # 原始数据存储
 ├── models/                     # 模型文件
 ├── src/
 │   ├── pipelines/              # 核心流水线
@@ -509,33 +418,10 @@ quarnt/
 
 ## 常见问题 (FAQ)
 
-### Q: `--train-days` 参数是越大越好还是越小越好？
-
-**没有绝对最优值，取决于市场特征：**
-
-| train_days | 优点 | 缺点 | 推荐场景 |
-|------------|------|------|----------|
-| 越大 (365-730) | 样本多，模型稳定，减少过拟合 | 可能包含过时模式 | 趋势稳定的市场 |
-| 越小 (90-180) | 更贴近近期市场状态 | 样本少，容易过拟合 | 风格切换快的市场 |
-
-**建议：** 对同一只股票用不同值跑回测对比，选择回测表现最好的。
-
-### Q: `--backtest-days` 参数如何影响决策？
-
-**作用：**
-
-1. **决定训练集大小** - `train_days` 固定时，`backtest_days` 越大则训练集越小
-2. **决定回测评估期** - 用这个窗口判断哪种策略最优
-
-**权衡：**
-- **大 (60-90天)**：结果更统计显著，但可能错过近期变化
-- **小 (15-20天)**：更贴近当前，但结果不稳定
-
-**推荐：** 默认 30 天是合理折中（一个月交易日约 20-22 天）
-
 ### Q: 模型会自动保存吗？
 
-**不会。** 每次运行 `decide.py` 都从头训练新模型，不保存/加载模型文件。
+`decide.py` 每次从头训练、不落盘；`predict.py` 会把模型缓存到 `models/`（加速
+`/predict/quick`）。
 
 ### Q: 参数优化结果如何生效？
 
@@ -552,7 +438,7 @@ quarnt/
 python scripts/explore_params.py --stock 000001.SZ --strategies ma_golden_cross
 
 # 2. 运行回测（会自动使用优化后的参数）
-python scripts/backtest.py --stock 000001.SZ --days 30
+python scripts/backtest.py --stock 000001.SZ --backtest-days 30
 
 # 3. 对比优化前后的表现
 ```
@@ -632,14 +518,17 @@ cache.clear_all()
 model:
   catboost:
     iterations: 500
-    depth: 6
-    learning_rate: 0.03
-  training:
-    forward_days: 1      # 预测天数（越短越激进）
-    threshold: 0.003     # 阈值（越低信号越多）
+    depth: 5
+    learning_rate: 0.02
+    l2_leaf_reg: 7
+    n_estimators: 5      # 集成规模
+  training:              # 标签配置（decide + predict/scan 共用）
+    forward_days: 5
+    threshold: 0.01
+    use_composite_labels: true
   strategy:
-    min_samples: 20      # 最少样本数
-    confidence_threshold: 0.20  # 置信度阈值
+    min_samples: 30
+    confidence_threshold: 0.30
 
 backtest:
   initial_cash: 100000
@@ -674,20 +563,6 @@ python scripts/explore_params.py --stock 000001.SZ --exclude-dates
 
 # 自定义检测阈值（默认2.0倍标准差）
 python scripts/predict.py --stock 000001.SZ --exclude-dates --exclude-threshold 2.5
-```
-
-### 输出示例
-
-```
-  Processing important dates...
-  Found 8 extreme volatility dates to exclude
-    - 2025-06-03
-    - 2025-06-26
-    - 2025-06-27
-    - 2025-07-04
-    - 2025-07-10
-    ... and 3 more
-  Remaining samples after filtering: 222
 ```
 
 ### 数据存储
@@ -749,6 +624,8 @@ python scripts/predict.py --serve --host 0.0.0.0 --port 8000
 | `/predict/batch` | GET | 批量预测多只股票 |
 | `/stocks` | GET | 股票列表（按区域） |
 | `/stocks/{code}/info` | GET | 股票信息 |
+| `/watchlist` | GET | 当前 watchlist（页面动态加载） |
+| `/market-regime` | GET | 各市场篮子趋势状态 + 建议仓位（缓存 1h） |
 
 #### 请求示例
 
@@ -790,7 +667,7 @@ curl "http://localhost:8000/stocks/000001.SZ/info"
 | `skip_realtime` | bool | 跳过实时价格查询 | true |
 | `skip_params` | bool | 跳过优化参数查询 | false |
 | `train_days` | int | 训练天数 | 365 |
-| `threshold` | float | 涨跌阈值 | 0.008 |
+| `threshold` | float | 涨跌阈值 | 读 `config.yaml`（0.01） |
 | `refresh` | bool | 强制刷新数据缓存 | false |
 
 #### 性能对比

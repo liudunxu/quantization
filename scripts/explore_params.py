@@ -54,6 +54,7 @@ from src.utils import (
 )
 
 # Configure logging
+Path("logs").mkdir(exist_ok=True)  # FileHandler fails if the dir is missing
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",

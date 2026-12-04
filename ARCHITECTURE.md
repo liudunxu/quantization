@@ -10,7 +10,7 @@
 ### 1.1 核心功能
 
 - **数据获取**：多数据源支持（baostock、akshare、yfinance、openbb、tushare）
-- **特征工程**：技术指标、基本面、市场情绪、Alpha因子等多维度特征（150+）
+- **特征工程**：技术指标、基本面、市场情绪、Alpha因子等多维度特征（200+）
 - **模型训练**：多模型支持（CatBoost、LightGBM、XGBoost）+ 集成学习
 - **策略回测**：9种规则策略 + 4种ML策略
 - **参数优化**：支持为特定股票寻找最优策略参数
@@ -76,10 +76,10 @@ data_providers/
 └── fetch_stock_data.py  # 数据获取统一入口
 ```
 
-**数据源优先级：**
+**数据源优先级**（`configs/config.yaml` → `data_providers.priority`）：
 - A股：baostock > akshare > tushare > openbb > yfinance
-- 港股：openbb > yfinance > akshare > tushare
-- 美股：openbb > yfinance
+- 港股：yfinance > openbb > akshare > tushare
+- 美股：yfinance > openbb
 
 ### 3.2 features - 特征工程层
 
@@ -102,12 +102,9 @@ features/
 └── combinator.py        # 特征组合器
 ```
 
-**特征类别：**
-- 技术特征：~80个（均线、动量、波动率等）
-- 基本面特征：~15个（估值、盈利、成长性等）
-- 市场特征：~20个（指数、相关性、Beta等）
-- 情绪特征：~15个（新闻情绪、社交媒体等）
-- Alpha因子：70+个（Qlib风格Z-score标准化）
+**特征类别**（维度数与清洗规则见 `docs/TRADING_LOGIC.md` §2）：
+技术 / 基本面 / 市场 / 行业 / 情绪 / 资金流 / 南向 / 美股情绪 / Alpha / 公司事件。
+基本面是"今日快照"，不进训练帧（避免前视偏差）。
 
 ### 3.3 models - 机器学习层
 
@@ -126,7 +123,7 @@ models/
 - 支持算法：CatBoost、LightGBM、XGBoost
 - 输出：Buy / Hold / Sell 三分类
 - 特征自动选择：基于重要性排序
-- 类别平衡：SMOTE + 类权重调整
+- 类别平衡：sqrt 反频率类权重；样本不足时合成样本
 - 集成学习：bagging 多样性
 
 ### 3.4 backtest - 回测引擎层
@@ -153,7 +150,6 @@ backtest/
 | | Box Oscillation | 箱体震荡 |
 | | Volume Breakout | 放量突破 |
 | | MACD Divergence | MACD背驰 |
-| | Emotion Cycle | 情绪周期 |
 | ML策略 | ML Strategy | 纯ML预测 |
 | | Hybrid Strategy | ML + 规则混合 |
 | | Rolling ML | 滚动训练ML |
@@ -341,21 +337,26 @@ python scripts/predict.py --serve --host 0.0.0.0 --port $PORT
 | 端点 | 方法 | 说明 |
 |------|------|------|
 | `/health` | GET | 健康检查 |
-| `/predict` | GET/POST | 股票预测 |
+| `/predict` | GET | 股票预测（完整参数） |
+| `/predict/quick` | GET | 快速预测 |
+| `/predict/cache` | GET | 缓存的预测结果 |
+| `/predict/batch` | GET | 批量预测 |
 | `/stocks/{code}/info` | GET | 股票信息 |
 | `/stocks` | GET | 股票列表 |
+| `/watchlist` | GET | 当前 watchlist |
+| `/market-regime` | GET | 市场篮子趋势状态 + 建议仓位 |
 
 ### 6.3 性能优化参数
 
 | 参数 | 类型 | 说明 | 默认值 |
 |------|------|------|--------|
-| `fast_mode` | bool | 快速模式，跳过训练/评估/实时价格 | false |
-| `skip_training` | bool | 跳过模型训练 | false |
-| `skip_eval` | bool | 跳过模型评估 | false |
-| `skip_realtime` | bool | 跳过实时价格查询 | false |
+| `fast_mode` | bool | 快速模式，跳过训练/评估/实时价格 | true |
+| `skip_training` | bool | 跳过模型训练 | true |
+| `skip_eval` | bool | 跳过模型评估 | true |
+| `skip_realtime` | bool | 跳过实时价格查询 | true |
 | `skip_params` | bool | 跳过优化参数查询 | false |
 | `train_days` | int | 训练天数 | 365 |
-| `threshold` | float | 涨跌阈值 | 0.008 |
+| `threshold` | float | 涨跌阈值 | 读 `config.yaml`（0.01） |
 
 ## 7. 关键设计决策
 
@@ -436,8 +437,6 @@ quantization/
 ├── cache/
 │   ├── feature_cache.db        # 特征缓存数据库
 │   └── strategy_params.db      # 策略参数数据库
-├── data/                       # 原始数据存储
-├── logs/                       # 日志文件
 ├── models/                     # 模型文件
 ├── scripts/
 │   ├── decide.py               # 交易决策脚本
@@ -502,21 +501,19 @@ quantization/
 ## 11. 依赖关系
 
 ```
-核心依赖：
+核心依赖（`pyproject.toml`）：
 ├── catboost        # 机器学习模型
-├── lightgbm        # LightGBM 模型
-├── xgboost         # XGBoost 模型
 ├── scikit-learn    # 数据预处理
-├── pandas          # 数据处理
-├── numpy           # 数值计算
-└── scipy           # 科学计算
+├── pandas / numpy / scipy
+├── baostock / akshare(==1.20.73) / yfinance   # 数据源
+└── joblib / pyarrow / pyyaml / requests / python-dotenv
 
-数据源：
-├── baostock        # A股数据
-├── akshare         # A/H股数据
-├── yfinance        # 港美股数据
-├── tushare         # Tushare 数据
-└── openbb          # 综合数据平台
+可选（extras）：
+├── ml: lightgbm, xgboost
+├── openbb: openbb
+├── sentiment: snownlp, jieba
+├── serve: fastapi, uvicorn
+└── tushare: 未声明依赖，需自行安装 + TUSHARE_TOKEN
 
 工具：
 ├── pyyaml          # 配置解析
@@ -537,11 +534,10 @@ API 服务：
 
 ### 12.2 仓位管理
 
-基于 ATR 的仓位管理：
-- **每笔风险**：1% 资金
-- **ATR 乘数**：1.2（止损距离）
-- **最小交易量**：高价股（>$100）50股，其他100股
+基于 ATR 的仓位管理（参数见 `config.yaml` → `backtest`）：
+- **每笔风险**：1% 资金（`risk_per_trade`）
+- **ATR 乘数**：1.2（止损距离，`atr_multiplier`）
 - **最大交易量**：每笔3手（300股）
-- **初始仓位**：使用50%资金，保留加仓空间
+- 风险预算不足一手时**不交易**（无强制建仓）
 
-**计算公式**：`shares = risk_amount / (ATR * atr_multiplier / price)`
+**计算**：`shares = min(按风险预算, 按可用现金) × 动量系数`（`engine.py`）

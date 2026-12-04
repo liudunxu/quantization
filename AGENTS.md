@@ -70,6 +70,8 @@ src/
 | `scripts/prediction_strategies.py` | Per-stock/market prediction strategy configs |
 | `scripts/explore_params.py` | Parameter optimization |
 | `scripts/scan.py` | Daily stock screener - scan watchlist for signals |
+| `scripts/build_report.py` | Static daily report (trend-sorted table + market-regime banner) |
+| `scripts/market_regime.py` | Per-market basket trend regime + suggested exposure |
 | `scripts/portfolio.py` | Position tracking, P&L management, stop-loss/take-profit |
 | `scripts/daily_report.py` | Morning watchlist report (portfolio + risk + signals) |
 | `src/backtest/engine.py` | Core backtesting engine with risk control |
@@ -210,6 +212,10 @@ curl "http://localhost:8000/predict/cache?stock=000001.SZ"
 
 # Stock list
 curl "http://localhost:8000/stocks?zone=cn"
+
+# Watchlist + market regime (used by the web UI)
+curl "http://localhost:8000/watchlist"
+curl "http://localhost:8000/market-regime"
 ```
 ```bash
 # Predict with extreme date filtering
@@ -244,18 +250,19 @@ backtest:
 data_providers:
   priority:
     a_share: ['baostock', 'akshare', 'tushare', 'openbb', 'yfinance']
-    hk: ['openbb', 'yfinance', 'akshare', 'tushare']
-    us: ['openbb', 'yfinance']
+    hk: ['yfinance', 'openbb', 'akshare', 'tushare']
+    us: ['yfinance', 'openbb']
 ```
 
 ### Model Parameters
 ```yaml
 model:
   catboost:
-    iterations: 300
-    depth: 4
-    learning_rate: 0.03
-    n_estimators: 3  # Ensemble size
+    iterations: 500
+    depth: 5
+    learning_rate: 0.02
+    l2_leaf_reg: 7
+    n_estimators: 5  # Ensemble size
   training:          # canonical label config (decide + predict/scan)
     forward_days: 5
     threshold: 0.01
@@ -275,7 +282,6 @@ model:
 
 2. **Data provider fails**
    - System automatically falls back to next provider
-   - Check `logs/trading.log` for details
 
 3. **Low trading frequency**
    - Adjust `confidence_threshold` in config
@@ -306,16 +312,14 @@ chore: maintenance tasks
 
 ## Dependencies
 
-### Required
-```bash
-pip install catboost scikit-learn pandas numpy yfinance akshare baostock
-```
+`pyproject.toml` is the source of truth (`requirements.txt` mirrors it).
 
-### Optional
 ```bash
-pip install openbb  # For OpenBB data provider
+uv sync --extra dev --extra serve          # or: pip install -r requirements.txt fastapi uvicorn
+uv sync --extra openbb                     # optional: OpenBB provider
+uv sync --extra sentiment --extra ml       # optional: snownlp/jieba, lightgbm/xgboost
 ```
 
 ## Support
-- Documentation: See `CLAUDE.md` and `README.md`
-- Issues: Check logs in `logs/` directory
+- Current logic + verified conclusions: `docs/TRADING_LOGIC.md`
+- Usage: `README.md`

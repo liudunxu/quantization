@@ -1,6 +1,10 @@
 # 策略特征文档 (Strategy Features for CatBoost)
 
-本文档基于 `references/daily_stock_analysis/` 目录下的交易策略，定义适合 CatBoost 模型的特征体系。
+本文档基于 `references/daily_stock_analysis/` 目录下的交易策略（**设计参考，代码不会加载
+这些 YAML**），定义适合 CatBoost 模型的特征体系。
+
+> ⚠️ 本文是特征清单。**当前生效的标签/训练/投票逻辑与实测结论以
+> [../docs/TRADING_LOGIC.md](../docs/TRADING_LOGIC.md) 为准**；本文若与之冲突，以 TRADING_LOGIC 为准。
 
 > **图例**: ✅ = 已完成 (代码已实现) | 🔄 = 待开发 | ⚙️ = 部分实现
 
@@ -26,8 +30,8 @@
 |--------|----------|----------|--------|
 | `ma_bullish_arrange` | MA5 >= MA10 >= MA20 | bull_trend, shrink_pullback | ✅ technical.py |
 | `ma_bearish_arrange` | MA5 <= MA10 <= MA20 | - | ✅ technical.py |
-| `ma5_above_ma10` | MA5 > MA10 为 1 | ma_golden_cross | ✅ technical.py |
-| `ma10_above_ma20` | MA10 > MA20 为 1 | ma_golden_cross | ✅ technical.py |
+| `ma_5_above_10` | MA5 > MA10 为 1 | ma_golden_cross | ✅ technical.py |
+| `ma_10_above_20` | MA10 > MA20 为 1 | ma_golden_cross | ✅ technical.py |
 | `ma5_above_20` | MA5 > MA20 为 1 | - | ✅ technical.py |
 | `ma_slope_20` | MA20 斜率 | bull_trend | ✅ technical.py |
 
@@ -210,13 +214,8 @@
 | 特征名 | 计算方式 | 来源策略 | 已接入 |
 |--------|----------|----------|--------|
 | `emotion_bottom_1` | 近20日换手率处于近一年低位 | emotion_cycle | ⚙️ 需要turnover_rate数据 |
-| `emotion_bottom_2` | 成交量持续萎缩 < 均量50% | emotion_cycle | ✅ technical.py |
 | `emotion_bottom_3` | 新闻以中性或负面为主 | emotion_cycle | 🔄 新闻数据不支持 |
-| `emotion_bottom_4` | 股价在MA20附近或以下 | emotion_cycle | ✅ technical.py |
 | `emotion_top_1` | 近5日换手率 > 20日均值2倍 | emotion_cycle | ⚙️ 需要turnover_rate数据 |
-| `emotion_top_2` | 成交量脉冲式放大 | emotion_cycle | ✅ technical.py |
-| `emotion_top_3` | 价格偏离MA5超过8% | emotion_cycle | ✅ technical.py |
-| `emotion_top_4` | MACD出现顶背离 | emotion_cycle | ✅ technical.py |
 
 ### 7.3 均线收缩与波动率特征
 | 特征名 | 计算方式 | 来源策略 | 已接入 |
@@ -430,8 +429,8 @@
 ### 13.6 形态模式特征
 | 特征名 | 计算方式 | 来源策略 | 已接入 |
 |--------|----------|----------|--------|
-| `pattern_drop_then_rise` | 大跌后大涨 (>5%跌, >5%涨) | - | ✅ technical.py |
-| `pattern_rise_then_drop` | 大涨后大跌 (>5%涨, >5%跌) | - | ✅ technical.py |
+| `pattern_drop_then_stabilize` | 大跌后企稳 | - | ✅ technical.py |
+| `pattern_rise_then_pullback` | 大涨后回调 | - | ✅ technical.py |
 | `pattern_vol_surge_rise` | 放量上涨 (量增2倍+价格涨) | - | ✅ technical.py |
 | `pattern_vol_surge_drop` | 放量下跌 (量增2倍+价格跌) | - | ✅ technical.py |
 | `pattern_reversal_up` | 近3日反转上涨 | - | ✅ technical.py |
@@ -514,31 +513,25 @@
 ### 15.1 复合标签系统 (Composite Labels)
 | 组件 | 权重 | 说明 |
 |------|------|------|
-| 未来收益 | 20% | 基础条件 - 必须满足 |
-| 趋势对齐 | 30% | MA多头排列/空头排列 |
-| 动量确认 | 30% | RSI、MACD方向确认 |
-| 市场环境 | 20% | 大盘涨跌配合 |
+| 未来收益 | 60% | **必需条件**（硬门槛） |
+| 趋势对齐 | 15% | MA多头排列/空头排列 |
+| 动量确认 | 15% | RSI、MACD方向确认 |
+| 市场环境 | 10% | 大盘涨跌配合 |
 
-**买入条件**: 复合分数 >= 0.2 且 未来收益为正
-**卖出条件**: 复合分数 <= -0.2 且 未来收益为负
-**观望**: 其他情况
+**买入**: `future_returns > threshold` **且** `composite >= 0.3`
+**卖出**: `future_returns < -threshold` **且** `composite <= -0.3`
+**观望**: 其他情况（未来收益未知的尾部行标 NaN，不进训练）
 
-```python
-# trainer.py 中的 _create_labels() 实现
-# 复合标签比简单阈值标签产生更少但更高质量的信号
-```
+指标只能**否决**、不能单独发起标签（旧设计让同日指标主导标签，模型只是复述指标）。
+实现：`trainer.py` 的 `create_labels()`。
 
 ### 15.2 特征选择 (Feature Selection)
-基于CatBoost初步模型的特征重要性筛选:
-1. 训练50次迭代的快速模型获取重要性
-2. 保留top 60%重要性的特征
-3. 移除低方差特征 (< 0.0001)
-4. 移除高度相关特征 (> 0.95)
-5. 最终限制80个特征
+1. 60% CatBoost 特征重要性 + 40% Spearman IC 排序
+2. 移除低方差特征 (< 0.0001)
+3. 移除高度相关特征 (> 0.95)
+4. 最终上限 60 个特征（`max_features`）
 
-```python
-# trainer.py 中的 _select_features() 实现
-```
+实现：`trainer.py` 的 `_select_features()`。
 
 ### 15.3 类权重平衡 (Class Weight Balancing)
 使用平方根倒频权重代替auto_class_weights:
@@ -548,10 +541,8 @@ weight = min(sqrt(n / (n_classes * class_count)), max_weight=5.0)
 这比Balanced权重更温和，避免过度拟合少数类。
 
 ### 15.4 模型集成 (Ensemble Bagging)
-训练3个CatBoost模型，使用不同随机种子:
-- 模型1: seed + 0
-- 模型2: seed + 111
-- 模型3: seed + 222
+训练 5 个 CatBoost 模型（`config.yaml` → `model.catboost.n_estimators`），
+随机种子 `random_seed + i*111`。
 
 预测时使用软投票(平均概率):
 ```python
@@ -582,10 +573,6 @@ class HybridStrategy(Strategy):
         ...
 ```
 
-**适用场景**:
-- 港股等熊市环境: 混合策略优于纯ML
-- A股等牛市环境: 纯ML策略表现更好
-
 ### 15.7 止损与止盈 (Stop Loss & Take Profit)
 回测引擎内置止损止盈机制:
 
@@ -596,35 +583,12 @@ engine = BacktestEngine(
 )
 ```
 
-**效果** (0700.HK回测):
-| 指标 | 无止损前 | 有止损后 |
-|------|----------|----------|
-| ML收益率 | -13.61% | **-7.06%** |
-| vs Buy&Hold | -2.65% | **+3.90%** |
-| 最大回撤 | 14.62% | 8.23% |
-
 ### 15.8 滚动训练混合策略 (Rolling Hybrid Strategy)
-结合滚动训练和混合确认的策略:
-- **定期重新训练**: 每15天使用最近180天数据重新训练模型
-- **混合确认**: ML和Simple策略信号一致时才交易
-- **市场过滤**: 看跌市场禁止买入
-- **优势**: 适应市场变化，同时保持信号稳定性
-
-```python
-RollingHybridStrategy(
-    model_class=StockTradingModel,
-    train_window=180,      # 训练窗口
-    retrain_interval=15,   # 重新训练间隔
-    lookback=10,            # Simple策略回看
-    threshold=0.10,        # Simple策略阈值
-    ml_confidence_threshold=0.45,  # ML置信度阈值
-    bear_market_threshold=-0.005   # 看跌阈值
-)
-```
-
-**vs RollingMLStrategy**:
-- RollingML: 0 trades (极度保守,只持有现金)
-- RollingHybrid: 有交易 (因为Simple策略提供备份信号)
+- **定期重新训练**：窗口/间隔按市场取自 `src/utils/strategy_params.py`
+  （A股 60/8、港股 80/10、美股 100/12、默认 90/10）
+- **混合确认**：ML 和 Simple 策略信号一致时才交易
+- **市场过滤**：看跌市场禁止买入
+- `ml_confidence_threshold` 按市场 0.30 / 0.32 / 0.35
 
 ### 15.9 资金流特征 (Money Flow Features)
 新增资金流特征用于A股:
@@ -678,50 +642,19 @@ FEATURE_CATEGORIES = {
 | 港股 | 33 | 无资金流，侧重指数相关 |
 | 美股 | 29 | 通用技术指标为主 |
 
-**港股回测结果改善**:
-- 优化前: ML -1.19% vs Buy&Hold
-- 优化后: ML +10.96% vs Buy&Hold
-
 ---
 
 ## 16. 已接入代码位置汇总
 
-| 模块 | 文件路径 | 特征数量 |
-|------|----------|----------|
-| 技术指标 | `src/features/technical.py` | ~180个 |
-| 基本面 | `src/features/fundamental.py` | ~30个 |
-| 市场数据 | `src/features/market.py` | ~25个 |
-| 行业板块 | `src/features/industry.py` | ~8个 |
-| 资金流向 | `src/features/money_flow.py` | ~15个 |
-| 特征组合 | `src/features/combinator.py` | ~10个 (组合特征) |
-| **合计** | | **~268个** |
-
----
-
-## 17. 待开发特征优先级
-
-### 高优先级 (策略核心)
-1. **换手率相关** - turnover_rate, sentiment_cold/hot 等 (需要akshare/tushare数据源)
-2. **乖离率特征** - deviation_ma5/10/20_abs ✅ 已完成
-3. **量能形态** - volume_breakout_flag, shrink_pullback_flag ✅ 已完成
-4. **MACD背驰** - top_divergence, bottom_divergence ✅ 已完成
-
-### 中优先级 (增强信号)
-5. **K线形态** - body_ratio, lower_shadow_ratio, oyty_pattern ✅ 已完成
-6. **箱体特征** - box_top, box_bottom, breakout_up/down ✅ 已完成
-7. **情绪周期** - emotion_bottom/top 系列 ⚙️ 部分完成
-
-### 低优先级 (高级特性)
-8. **波浪理论** - wave_position, fib 系列 🔄 待开发
-9. **缠论中枢** - 中枢结构, 买卖点 🔄 待开发
-10. **龙头股** - sector_rank, limit_up_signal 🔄 待开发
+特征维度以 `docs/TRADING_LOGIC.md` §2 为准（约 200+ 维）；各模块实际列数可直接
+`python -c "import pandas as pd; ..."` 或跑一次 `get_feature_combinator()` 查看。
 
 ---
 
 ## 18. 特征工程注意事项
 
 ### 18.1 缺失值处理
-- 均线数据: 使用前向填充 (forward fill) 再后向填充
+- 均线数据: 仅前向填充（**禁止 bfill**，会把未来值泄漏进历史行）
 - 量比/换手率: 0 填充
 - MACD: 使用 0 填充 (零轴位置)
 
@@ -736,17 +669,17 @@ FEATURE_CATEGORIES = {
 
 | 标签 | 条件 |
 |------|------|
-| **买入 (1)** | 复合分数 >= 0.2 且 未来5日收益 > threshold*0.5 |
-| **卖出 (-1)** | 复合分数 <= -0.2 且 未来5日收益 < -threshold*0.5 |
+| **买入 (1)** | 未来5日收益 > `threshold` **且** 复合分数 >= 0.3 |
+| **卖出 (-1)** | 未来5日收益 < -`threshold` **且** 复合分数 <= -0.3 |
 | **观望 (0)** | 其他情况 |
 
-**参数配置**:
+**参数配置**（`configs/config.yaml`）:
 ```yaml
 training:
-  forward_days: 5       # 预测周期
-  threshold: 0.01        # 收益阈值 (1%)
+  forward_days: 5
+  threshold: 0.01
   use_composite_labels: true
-  trend_weight: 0.30     # 趋势权重
-  momentum_weight: 0.30  # 动量权重
-  market_weight: 0.20    # 市场权重
+  trend_weight: 0.15      # 未来收益占剩余 60%
+  momentum_weight: 0.15
+  market_weight: 0.10
 ```
