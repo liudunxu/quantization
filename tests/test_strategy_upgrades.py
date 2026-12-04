@@ -1,14 +1,12 @@
-"""Regression tests for the strategy upgrades:
+"""Regression tests for the prediction chain:
 
 1. Future-return-dominated labels (indicators can veto, never initiate)
 2. Honest ensemble confidence (no fabricated bonuses, correlated sources
    counted once)
 3. Unified evaluation horizon (forward_days from config)
-4. Stamp duty, per-currency accounting, cash ledger with realized P&L
 """
 
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -17,11 +15,9 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src.backtest.engine import BacktestEngine, Strategy
 from src.models.trainer import create_labels
 from src.pipelines.model_pipeline import ModelPipeline
 from src.predictors.ensemble_predictor import EnsemblePredictor
-from src.risk.manager import RiskManager
 
 
 def make_df(n=60, start=10.0, end=12.0):
@@ -31,22 +27,6 @@ def make_df(n=60, start=10.0, end=12.0):
         "open": close * 0.999, "high": close * 1.01,
         "low": close * 0.99, "close": close, "volume": 1e6,
     })
-
-
-class FixedSignals(Strategy):
-    def __init__(self, buys=(), sells=()):
-        super().__init__("Fixed")
-        self.buys, self.sells = buys, sells
-
-    def generate_signals(self, df):
-        s = pd.Series(0, index=df.index)
-        for i in self.buys:
-            s.iloc[i] = 1
-        for i in self.sells:
-            s.iloc[i] = -1
-        return s
-
-
 class TestFutureDominatedLabels(unittest.TestCase):
     def _df(self, future_ret, bullish=True):
         """One decision row whose future return is controlled."""
@@ -171,100 +151,5 @@ class TestEvalHorizon(unittest.TestCase):
         m1 = pipe.evaluate_metrics(self.DummyModel(), df, threshold=0.02,
                                    forward_days=1)
         self.assertAlmostEqual(m1["accuracy"], 0.0)
-
-
-class TestStampDuty(unittest.TestCase):
-    def test_sell_tax_reduces_proceeds(self):
-        df = make_df()
-        buys, sells = [2], [10]
-        no_tax = BacktestEngine(initial_cash=100000, lot_size=100).run(
-            df, FixedSignals(buys, sells))
-        with_tax = BacktestEngine(initial_cash=100000, lot_size=100,
-                                  sell_tax=0.0005).run(
-            df, FixedSignals(buys, sells))
-        sell_trade = [t for t in with_tax.trades if t.action == "sell"][0]
-        self.assertGreater(sell_trade.tax, 0)
-        self.assertAlmostEqual(
-            sell_trade.tax,
-            sell_trade.price * sell_trade.quantity * 0.0005, places=6)
-        self.assertLess(with_tax.equity_curve.iloc[-1],
-                        no_tax.equity_curve.iloc[-1])
-
-
-class TestRiskBudget(unittest.TestCase):
-    def test_higher_risk_budget_gives_larger_position(self):
-        df = make_df()
-        kw = dict(initial_cash=100000, lot_size=100, max_lots_per_trade=100)
-        r1 = BacktestEngine(risk_per_trade=0.01, **kw).run(df, FixedSignals(buys=[2]))
-        r3 = BacktestEngine(risk_per_trade=0.03, **kw).run(df, FixedSignals(buys=[2]))
-        self.assertGreater(r3.trades[0].quantity, r1.trades[0].quantity)
-        self.assertEqual(r3.trades[0].quantity % 100, 0)
-
-
-class TestSignalCooldown(unittest.TestCase):
-    def test_cooldown_suppresses_quick_reversal(self):
-        df = make_df()
-        # Buy signal day 2, sell signal day 4 (executes day 5, 2 days after buy)
-        sig = FixedSignals(buys=[2], sells=[4])
-        free = BacktestEngine(initial_cash=100000, lot_size=100).run(df, sig)
-        cool = BacktestEngine(initial_cash=100000, lot_size=100,
-                              signal_cooldown=10).run(df, sig)
-        self.assertEqual(len(free.trades), 2)   # buy + sell
-        self.assertEqual(len(cool.trades), 1)   # sell suppressed
-        self.assertEqual(cool.trades[0].action, "buy")
-
-
-class TestTrendMAStrategy(unittest.TestCase):
-    def test_cross_signals_and_hold_between(self):
-        from src.backtest.rule_strategies import TrendMAStrategy
-        # flat 10 (60d) -> rise to 20 (30d) -> fall to 5 (30d)
-        close = np.concatenate([
-            np.full(60, 10.0), np.linspace(10, 20, 30), np.linspace(20, 5, 30)
-        ])
-        df = pd.DataFrame({
-            "date": pd.date_range("2024-01-01", periods=len(close)),
-            "close": close, "open": close, "high": close, "low": close,
-        })
-        sig = TrendMAStrategy(50).generate_signals(df)
-        self.assertGreaterEqual((sig == 1).sum(), 1)   # entered on cross up
-        self.assertGreaterEqual((sig == -1).sum(), 1)  # exited on cross down
-        self.assertGreater((sig == 0).sum(), len(sig) * 0.8)  # mostly holds
-
-
-class TestCurrencyAndCash(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.rm = RiskManager(db_path=str(Path(self.tmp.name) / "p.db"))
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def test_per_currency_subtotals(self):
-        self.rm.open_position("600036.SH", 10.0, 100, market="a_share")
-        self.rm.open_position("0700.HK", 50.0, 100, market="hk")
-        self.rm.open_position("AAPL", 200.0, 10, market="us")
-        s = self.rm.portfolio_summary(1_000_000)
-        self.assertTrue(s["mixed_currency"])
-        self.assertEqual(set(s["by_currency"]), {"CNY", "HKD", "USD"})
-        self.assertAlmostEqual(s["by_currency"]["HKD"]["invested"], 5000.0)
-        self.assertAlmostEqual(s["by_currency"]["USD"]["invested"], 2000.0)
-
-    def test_cash_includes_realized_pnl(self):
-        self.rm.open_position("A", 10.0, 100, market="a_share")
-        self.rm.close_position("A", 12.0)  # realized +200
-        s = self.rm.portfolio_summary(100000)
-        self.assertAlmostEqual(s["cash_available"], 100200.0)
-        self.assertAlmostEqual(s["realized_pnl"], 200.0)
-
-    def test_realized_pnl_by_currency(self):
-        self.rm.open_position("600036.SH", 10.0, 100, market="a_share")
-        self.rm.close_position("600036.SH", 12.0)   # +200 CNY
-        self.rm.open_position("0700.HK", 50.0, 100, market="hk")
-        self.rm.close_position("0700.HK", 45.0)     # -500 HKD
-        stats = self.rm.trade_statistics()
-        self.assertAlmostEqual(stats["net_pnl_by_currency"]["CNY"], 200.0)
-        self.assertAlmostEqual(stats["net_pnl_by_currency"]["HKD"], -500.0)
-
-
 if __name__ == "__main__":
     unittest.main()

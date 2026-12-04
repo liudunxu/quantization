@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Daily market-regime signal: equal-weight basket trend -> suggested exposure.
 
-The validated edge (scripts/risk_managed.py): an equal-weight basket held
-passively, de-risked when the basket trend is down, gave Sharpe 1.05->1.40
-and drawdown -45%->-18% (A-shares, 701d). This produces that regime signal
-daily, per market, for the report banner and the API.
+The validated edge (equal-weight basket held passively, de-risked when the
+basket trend is down: Sharpe 1.05->1.40, drawdown -45%->-18%, A-shares 701d).
 
 Primary signal: basket close vs MA50 (validated). MA100/200 shown as context.
 Suggested exposure: 100% above MA50, 0% below (the tested 0/100 rule).

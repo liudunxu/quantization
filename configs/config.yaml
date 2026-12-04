@@ -58,9 +58,9 @@ model:
     random_seed: 42
     n_estimators: 5       # Increased ensemble size for better diversity
 
-  # Canonical label/training config — used by BOTH decide.py and
-  # predict.py/scan.py (single decision path). The former per-market
-  # model.a_share/hk/us sections were never read by any code and removed.
+  # Canonical label/training config — used by predict.py / scan.py
+  # (single decision path). The former per-market model.a_share/hk/us
+  # sections were never read by any code and removed.
   training:
     forward_days: 5
     threshold: 0.01
@@ -74,16 +74,6 @@ model:
   strategy:
     min_samples: 30
     confidence_threshold: 0.30
-
-backtest:
-  initial_cash: 100000
-  commission: 0.001
-  slippage: 0.001
-  sell_tax_a_share: 0.0005  # A股卖出印花税 0.05%（2023-08 起）
-  risk_per_trade: 0.01       # 每笔风险占账户比例（ATR 止损距离）
-  atr_multiplier: 1.2        # 止损距离 = ATR × 该倍数
-  signal_cooldown: 0         # 交易后 N 天内忽略反向信号（0=关闭；实测10天平均略优）
-  max_drawdown_threshold: 0.20  # 20% max drawdown - force sell and stop trading
 
 # Cache configuration
 cache:

@@ -6,16 +6,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src.backtest.engine import (
-    BacktestEngine,
-    BuyAndHoldStrategy,
-    HighSellLowBuyStrategy,
-)
 from src.utils.cache import FeatureCache
 from src.utils.stock_info import StockInfoResolver
 
@@ -110,58 +104,5 @@ class TestStockInfoResolver(unittest.TestCase):
 
         us_share = StockInfoResolver.resolve("AAPL")
         self.assertEqual(StockInfoResolver.get_index_code(us_share), "^GSPC")
-
-
-class TestStrategies(unittest.TestCase):
-    """Test trading strategies."""
-
-    def setUp(self):
-        self.engine = BacktestEngine(initial_cash=100000)
-
-        # Create sample data
-        dates = pd.date_range("2024-01-01", periods=100)
-        np.random.seed(42)
-        prices = 100 + np.cumsum(np.random.randn(100) * 2)
-
-        self.df = pd.DataFrame(
-            {
-                "date": dates,
-                "close": prices,
-                "open": prices * 0.99,
-                "high": prices * 1.02,
-                "low": prices * 0.98,
-                "volume": np.random.randint(1000000, 10000000, 100),
-            }
-        )
-
-    def test_buy_and_hold(self):
-        """Test buy and hold strategy."""
-        strategy = BuyAndHoldStrategy()
-        result = self.engine.run(self.df, strategy)
-
-        self.assertEqual(result.total_trades, 1)  # One buy
-        self.assertIsNotNone(
-            result.total_return
-        )  # Should have a return (can be negative)
-
-    def test_high_sell_low_buy(self):
-        """Test high sell low buy strategy."""
-        strategy = HighSellLowBuyStrategy(lookback=10, threshold=0.1)
-        result = self.engine.run(self.df, strategy)
-
-        # Should have multiple trades
-        self.assertGreater(result.total_trades, 1)
-
-    def test_compare_strategies(self):
-        """Test comparing multiple strategies."""
-        strategies = [BuyAndHoldStrategy(), HighSellLowBuyStrategy()]
-
-        results_df = self.engine.compare_strategies(self.df, strategies)
-
-        self.assertEqual(len(results_df), 2)
-        self.assertIn("Strategy", results_df.columns)
-        self.assertIn("Total Return", results_df.columns)
-
-
 if __name__ == "__main__":
     unittest.main()

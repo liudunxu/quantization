@@ -479,7 +479,7 @@ class EnsemblePredictor:
                 explanations.append("CCI超买")
             total_votes += 1
 
-        # 11. 缩量回调策略 (借鉴decide.py的ShrinkPullbackStrategy)
+        # 11. 缩量回调策略
         volume_ratio = latest.get("volume_ratio", None)
         ma20_ratio = latest.get("ma_20_ratio", None)
         if volume_ratio is not None and ma20_ratio is not None:
@@ -488,7 +488,7 @@ class EnsemblePredictor:
                 explanations.append("缩量回调(接近MA20)")
             total_votes += 1
 
-        # 12. 底部放量策略 (借鉴decide.py的BottomVolumeStrategy)
+        # 12. 底部放量策略
         price_position = latest.get("price_position", None)
         if volume_ratio is not None and price_position is not None:
             if volume_ratio > 2.5 and price_position < 0.25:
@@ -496,7 +496,7 @@ class EnsemblePredictor:
                 explanations.append("底部放量")
             total_votes += 1
 
-        # 13. 放量突破策略 (借鉴decide.py的VolumeBreakoutStrategy)
+        # 13. 放量突破策略
         breakout_up = latest.get("breakout_up", 0)
         if volume_ratio is not None and breakout_up:
             if volume_ratio > 1.5:
@@ -516,7 +516,7 @@ class EnsemblePredictor:
                 explanations.append("Aroon强空头")
             total_votes += 1
 
-        # 15. 趋势评分策略 (借鉴decide.py)
+        # 15. 趋势评分策略
         trend_score = latest.get("trend_score", None)
         if trend_score is not None:
             if trend_score > 0.5:

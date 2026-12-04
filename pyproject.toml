@@ -39,10 +39,6 @@ dev = [
     "jieba>=0.42.1",  # sentiment tests need real tokenization
 ]
 
-[project.scripts]
-decide = "scripts.decide:main"
-backtest = "scripts.backtest:main"
-
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

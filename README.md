@@ -1,684 +1,123 @@
-# Stock Trading ML Decision System
+# 股票趋势筛选与市场风控系统（A股 / 港股 / 美股）
 
-基于机器学习的股票交易决策系统，支持A股、港股、美股。
+基于最新收盘预测**未来数日**方向（不是当日），提供两个免费在线页面：
 
-> 📐 **当前完整交易逻辑（流程图 + 生效参数 + 实验结论）见 [docs/TRADING_LOGIC.md](docs/TRADING_LOGIC.md)**
-> 🚀 免费部署见 [RENDER_DEPLOY.md](RENDER_DEPLOY.md)
+| 页面 | 地址 | 内容 |
+|------|------|------|
+| 交互应用 | https://quantization.onrender.com | 单股预测（ML 概率 + 趋势信号）、批量扫描、市场状态 + 建议仓位 |
+| 每日信号 | https://liudunxu.github.io/quantization | 交易日 06:30 自动更新：市场状态横幅 + 个股趋势强度排序 |
 
-## 功能特性
+> **先读 [docs/TRADING_LOGIC.md](docs/TRADING_LOGIC.md)**：当前生效逻辑 + 实测结论。
+> 核心结论：ML 模型对单股方向**无优势**（≈基线）；**价格相对 MA50 的趋势**更准（20日 ≈59% vs ML ≈51%）；
+> 唯一稳健优势是**组合层面趋势风控**（Sharpe 1.05→1.40、回撤减半），已产品化为每日"市场状态 + 建议仓位"。
+> 现实准确率天花板 ~55-60%。仅供研究参考，不构成投资建议。
 
-- **多维度特征工程**：基本面、行业数据、大盘信息、技术指标、时序特征、市场情绪
-- **CatBoost模型**：高性能梯度提升决策，自动平衡类别权重
-- **智能缓存**：基于 SQLite 的特征缓存和参数存储
-- **回测系统**：支持多种策略对比（9种规则策略 + 4种ML策略）。诚实撮合：
-  信号次日开盘成交、滑点始终不利方向、无强制建仓、A股 T+1 与卖出印花税；
-  特征与标签均无未来函数（no look-ahead）
-- **参数优化**：支持为特定股票寻找最优策略参数
-- **跨市场支持**：A股（000001.SZ）、港股（0700.HK）、美股（AAPL）
-- **极端日期过滤**：自动检测并排除高波动日期，降低异常值对模型的影响
+---
 
 ## 快速开始
 
-### 方式零：Web 页面（推荐，最直观）
-
 ```bash
-uv sync --extra serve
+uv sync --extra serve                 # 或: pip install -r requirements.txt fastapi uvicorn
 uv run python scripts/predict.py --serve
 # 浏览器打开 http://localhost:8000/
 ```
 
-页面支持单股预测、批量扫描、趋势排序、市场状态横幅。免费在线部署（Render）见
-[RENDER_DEPLOY.md](RENDER_DEPLOY.md)。
+可选 extras：`--extra ml`（lightgbm/xgboost）、`--extra openbb`、`--extra sentiment`、`--extra dev`（pytest/ruff）。
 
-在线产品：
-- 交互应用 https://quantization.onrender.com （单股预测 + 批量扫描 + 市场状态）
-- 每日信号 https://liudunxu.github.io/quantization （交易日 06:30 自动更新）
-
-**先读 [docs/TRADING_LOGIC.md](docs/TRADING_LOGIC.md)**：当前生效逻辑 + 实测结论
-（ML 对单股方向无优势；趋势 MA50 更准；稳健优势在组合趋势风控）。
-
-### 方式一：使用 uv（推荐）
-
-[uv](https://github.com/astral-sh/uv) 是一个极快的 Python 包管理器，推荐使用。
+## 命令行
 
 ```bash
-# 安装 uv（如果尚未安装）
-curl -LsSf https://astral.sh/uv/install.sh | sh
-
-# 创建虚拟环境并安装依赖
-uv sync
-
-# 运行决策脚本
-uv run python scripts/decide.py --stock 000001.SZ
-
-# 运行回测脚本
-uv run python scripts/backtest.py --stock 000001.SZ --backtest-days 30
-```
-
-### 方式二：使用 pip
-
-```bash
-# 创建虚拟环境
-python -m venv .venv
-source .venv/bin/activate  # Linux/Mac
-# 或 .venv\Scripts\activate  # Windows
-
-# 安装依赖
-pip install -r requirements.txt
-
-# 运行脚本
-python scripts/decide.py --stock 000001.SZ
-```
-
-### 安装可选依赖
-
-```bash
-# 使用 uv
-uv sync --extra openbb      # 安装 OpenBB 数据源
-uv sync --extra sentiment   # 安装情绪分析依赖 (SnowNLP)
-uv sync --extra ml          # 安装多模型支持 (LightGBM, XGBoost)
-uv sync --extra dev         # 安装开发依赖 (pytest, ruff)
-
-# 使用 pip
-pip install openbb           # 安装 OpenBB 数据源
-pip install snownlp          # 安装情绪分析依赖
-pip install lightgbm xgboost # 安装多模型支持
-```
-
-## 使用指南
-
-### 1. 运行决策
-
-输出交易决策（买入/持有/卖出）、置信度、概率分布、回测对比和特征重要性：
-
-```bash
-# A股
-python scripts/decide.py --stock 000001.SZ
-
-# 港股
-python scripts/decide.py --stock 0700.HK
-
-# 美股
-python scripts/decide.py --stock AAPL
-
-# 自定义参数
-python scripts/decide.py --stock 0700.HK --train-days 200 --backtest-days 30 --refresh
-```
-
-### 2. 回测对比
-
-对比多种策略在指定回测期的表现：
-
-```bash
-# 基础用法
-python scripts/backtest.py --stock 000001.SZ --backtest-days 30
-
-# 自定义参数
-python scripts/backtest.py --stock 0700.HK --backtest-days 30 --train-days 200 --initial-cash 100000
-
-# 导出结果
-python scripts/backtest.py --stock 000001.SZ --backtest-days 30 --output results.csv
-```
-
-### 3. 参数优化
-
-为特定股票寻找最优的基于规则的策略参数，优化后的参数会自动应用到后续的决策和回测中。
-
-```bash
-# 优化所有规则策略参数
-python scripts/explore_params.py --stock 000001.SZ
-
-# 优化特定策略
-python scripts/explore_params.py --stock 000001.SZ --strategies ma_golden_cross box_oscillation
-
-# 使用随机搜索（更快）
-python scripts/explore_params.py --stock 000001.SZ --search-method random --random-samples 100
-
-# 优化更长周期
-python scripts/explore_params.py --stock 000001.SZ --train-days 365 --backtest-days 90
-
-# 指定优化指标
-python scripts/explore_params.py --stock 000001.SZ --metric sharpe_ratio
-
-# 排除极端波动日期（降低异常值影响）
-python scripts/explore_params.py --stock 000001.SZ --exclude-dates
-
-# 试运行（不保存结果）
-python scripts/explore_params.py --stock 000001.SZ --dry-run
-```
-
-**预测场景参数优化：**
-
-```bash
-python scripts/explore_params.py --stock 000001.SZ --scenario prediction
-```
-
-### 4. 涨跌预测
-
-预测股票下个交易日的涨跌方向，结合ML模型、技术分析、动量分析、趋势强度和超额收益进行综合预测：
-
-```bash
-# 基础用法
-python scripts/predict.py --stock 000001.SZ
-
-# 港股
+# 单股预测（方向 + 置信度 + 趋势信号 + 预测窗口终点）
 python scripts/predict.py --stock 0700.HK
-
-# 美股
-python scripts/predict.py --stock AAPL
-
-# 自定义参数
-python scripts/predict.py --stock 000001.SZ --train-days 365 --threshold 0.01
-
-# 使用单模型（多模型集成默认开启）
-python scripts/predict.py --stock 000001.SZ --single-model
-
-# 排除极端波动日期（降低异常值影响）
-python scripts/predict.py --stock 000001.SZ --exclude-dates
-
-# JSON输出（便于程序处理）
 python scripts/predict.py --stock 000001.SZ --output json
 
-# CSV输出（便于批量分析）
-python scripts/predict.py --stock 000001.SZ --output csv
-
-# 列出预定义股票列表
-python scripts/predict.py --list cn
-python scripts/predict.py --list hk
-python scripts/predict.py --list us
-
-# 批量预测多只股票
+# 批量预测 / 列出股票 / 指数
 python scripts/predict.py --batch "000001.SZ,0700.HK,AAPL"
+python scripts/predict.py --list cn
+python scripts/predict.py --index 000001
 
-# 启动HTTP API服务
-python scripts/predict.py --serve --host 0.0.0.0 --port 8000
+# 扫描 watchlist（stocks.txt）
+python scripts/scan.py                      # 快速模式（用缓存模型）
+python scripts/scan.py --slow --top 100     # 重训模型
+python scripts/scan.py --zone hk --direction up --output json
+
+# 市场状态 + 建议仓位（等权篮子 vs MA50/100/200）
+python scripts/market_regime.py
+
+# 生成静态每日信号页
+python scripts/build_report.py signals.json site/ market_regime.json
 ```
 
-**信号源与权重：** 见 [docs/TRADING_LOGIC.md](docs/TRADING_LOGIC.md) §5
-（ML / 技术 / 趋势综合 / 情绪 / 规则策略投票；置信度为加权占比，无手工加分）。
-
-**实测结论（详见 TRADING_LOGIC §8，勿按置信度高低下注）：**
-- ML 模型对单股方向**无优势**（≈基线），概率集中在 0.5 附近。
-- 单股方向：**价格相对 MA50 的趋势**（20日视角）更准（≈59% vs ML ≈51%）。
-- 唯一稳健优势是**组合趋势风控**（等权篮子 + 趋势择时：Sharpe 1.05→1.40、回撤减半），
-  已产品化为每日页面的「市场状态 + 建议仓位」。
-- 单股趋势交易含成本后跑不赢买入持有（`scripts/trend_backtest.py`）。
-
-**输出包含：** 方向/置信度、ML 三分类概率、各信号源明细、趋势信号（`trend_ma50`、
-`momentum_20d`）、预测窗口终点 `target_date`。
-
-**可优化的策略：**
-- `ma_golden_cross` - 均线金叉策略
-- `bull_trend` - 趋势跟随策略
-- `shrink_pullback` - 缩量回调策略
-- `bottom_volume` - 底部放量策略
-- `box_oscillation` - 箱体震荡策略
-- `volume_breakout` - 放量突破策略
-- `macd_divergence` - MACD背驰策略
-- `emotion_cycle` - 情绪周期策略
-
-## 参数优先级系统
-
-系统支持三级参数优先级：**股票代码 > 市场 > 默认**
-
-```
-┌─────────────────────────────────────────────────────┐
-│  股票特定参数 (9626.HK)                             │
-│  ma_golden_cross: {fast_ma: 3, slow_ma: 30}         │
-└─────────────────────┬───────────────────────────────┘
-                      │ 如果没有
-                      ▼
-┌─────────────────────────────────────────────────────┐
-│  市场级别参数 (hk)                                  │
-│  ma_golden_cross: {fast_ma: 5, slow_ma: 10}         │
-└─────────────────────┬───────────────────────────────┘
-                      │ 如果没有
-                      ▼
-┌─────────────────────────────────────────────────────┐
-│  默认参数                                            │
-│  ma_golden_cross: {fast_ma: 5, slow_ma: 10}         │
-└─────────────────────┬───────────────────────────────┘
-                      │ 如果还没有
-                      ▼
-┌─────────────────────────────────────────────────────┐
-│  硬编码默认值 (代码中的 DEFAULT_RULE_PARAMS)          │
-└─────────────────────────────────────────────────────┘
-```
-
-### 参数管理 API
-
-```python
-from src.utils import get_param_manager
-
-pm = get_param_manager()
-
-# 获取参数（自动按优先级降级）
-params = pm.get_strategy_params('ma_golden_cross', 'hk', '9626.HK')
-
-# 设置股票特定参数
-pm.set_strategy_params(
-    strategy_name='ma_golden_cross',
-    params={'fast_ma': 3, 'slow_ma': 30, 'volume_ratio': 2.0},
-    market='hk',
-    stock_code='9626.HK',
-    description='Optimized for 9626.HK'
-)
-
-# 设置市场级别参数
-pm.set_strategy_params(
-    strategy_name='ma_golden_cross',
-    params={'fast_ma': 5, 'slow_ma': 10},
-    market='hk'
-)
-
-# 列出所有参数
-pm.list_params(stock_code='9626.HK')
-
-# 删除参数
-pm.delete_strategy_params('ma_golden_cross', 'hk', '9626.HK')
-```
-
-## 策略说明
-
-### 规则策略
-
-| 策略 | 说明 | 核心参数 |
-|------|------|----------|
-| Buy & Hold | 买入后一直持有，作为基准 | - |
-| High Sell Low Buy | 逆势策略，价格高位卖出、低位买入 | `lookback`, `threshold` |
-| MA Golden Cross | 均线金叉策略，金叉买入死叉卖出 | `fast_ma`, `slow_ma`, `volume_ratio` |
-| Bull Trend | 趋势跟随策略，多头排列时买入 | `ma5_period`, `ma10_period`, `ma20_period` |
-| Shrink Pullback | 缩量回调策略，回调缩量时买入 | `lookback`, `volume_shrink` |
-| Bottom Volume | 底部放量策略，下跌后放量买入 | `drop_threshold`, `volume_multiplier` |
-| Box Oscillation | 箱体震荡策略，箱底买入箱顶卖出 | `lookback`, `support_margin` |
-| Volume Breakout | 放量突破策略，突破高点买入 | `lookback`, `volume_multiplier` |
-| MACD Divergence | MACD背驰策略，底背驰买入 | `lookback` |
-| Emotion Cycle | 情绪周期策略，超卖买入超买卖出 | `rsi_oversold`, `rsi_overbought` |
-
-### ML策略
-
-| 策略 | 说明 |
-|------|------|
-| ML Strategy | 基于CatBoost模型预测，支持置信度阈值过滤 |
-| Hybrid Strategy | ML策略 + High Sell Low Buy 混合，确认信号 |
-| Rolling ML | 滚动训练的ML策略，适应市场变化 |
-| Rolling Hybrid | 滚动训练的混合策略 |
-
-### 优化指标
-
-| 指标 | 说明 | 计算方式 |
-|------|------|----------|
-| `total_return` | 总收益率 | 最终权益 / 初始资金 - 1 |
-| `sharpe_ratio` | 夏普比率 | (平均收益 - 无风险利率) / 波动率 |
-| `win_rate` | 胜率 | 盈利次数 / 总交易次数 |
-| `composite` | 复合评分 | 0.4×收益 + 0.3×夏普 + 0.2×胜率 − 0.1×回撤（ML 策略 ×1.05） |
-
-## 项目结构
-
-```
-quantization/
-├── pyproject.toml              # 项目配置和依赖管理 (uv)
-├── requirements.txt            # pip 依赖文件
-├── ARCHITECTURE.md             # 技术架构文档
-├── configs/
-│   └── config.yaml             # 全局配置
-├── cache/
-│   ├── feature_cache.db        # 特征缓存数据库
-│   └── strategy_params.db      # 策略参数数据库
-├── models/                     # 模型文件
-├── src/
-│   ├── pipelines/              # 核心流水线
-│   │   ├── data_pipeline.py    # 数据获取流水线
-│   │   └── model_pipeline.py   # 模型训练/预测流水线
-│   ├── display/                # 显示模块
-│   │   └── prediction_formatter.py # 预测输出格式化（含风险评估）
-│   ├── features/               # 特征工程
-│   │   ├── technical.py        # 技术指标（100+特征）
-│   │   ├── fundamental.py      # 基本面数据
-│   │   ├── market.py           # 市场/大盘数据
-│   │   ├── industry.py         # 行业数据
-│   │   ├── sentiment.py        # 情绪分析
-│   │   ├── alpha_features.py   # Alpha因子
-│   │   ├── money_flow.py       # 资金流向（A股）
-│   │   ├── southbound_flow.py  # 南向资金（港股）
-│   │   ├── company_events.py   # 公司事件
-│   │   ├── us_market_sentiment.py # 美股市场情绪
-│   │   ├── index_features.py   # 指数特征
-│   │   └── combinator.py       # 特征合并
-│   ├── predictors/             # 预测器
-│   │   ├── ensemble_predictor.py # 集成预测器（7信号源）
-│   │   └── technical_signals.py  # 18种技术信号
-│   ├── models/                 # 模型训练与预测
-│   │   ├── trainer.py          # CatBoost 模型（集成）
-│   │   ├── multi_model.py      # 多模型集成
-│   │   ├── lgbm_model.py       # LightGBM 模型
-│   │   └── xgboost_model.py    # XGBoost 模型
-│   ├── backtest/               # 回测引擎
-│   │   ├── engine.py           # 回测引擎核心
-│   │   ├── strategies.py       # 策略配置
-│   │   └── rule_strategies.py  # 基于规则的策略
-│   ├── data_providers/         # 数据源
-│   │   ├── fetch_stock_data.py # 多数据源统一接口
-│   │   ├── baostock_provider.py
-│   │   ├── akshare_provider.py
-│   │   ├── yfinance_provider.py
-│   │   ├── tushare_provider.py
-│   │   ├── openbb_provider.py
-│   │   └── sentiment_provider.py
-│   └── utils/                  # 工具
-│       ├── cache.py            # 特征缓存
-│       ├── config.py           # 配置管理
-│       ├── stock_info.py       # 股票信息 + STOCK_NAMES/ZONE_SUFFIX
-│       ├── strategy_params.py   # 策略参数管理
-│       ├── important_dates.py  # 重要日期管理
-├── scripts/                    # 入口脚本
-│   ├── predict.py              # 预测脚本 + HTTP API (PredictionService)
-│   ├── prediction_strategies.py # 差异化预测策略配置
-│   ├── decide.py               # 交易决策脚本
-│   ├── backtest.py             # 回测脚本
-│   └── explore_params.py       # 参数优化脚本
-└── tests/                      # 测试
-```
-
-## 决策流程
-
-`decide.py` 运行流程：
-
-```
-┌─────────────────────────────────────────────────────────┐
-│  1. 获取数据 & 特征工程                                   │
-│     - 获取股票历史数据                                    │
-│     - 计算技术指标、基本面、市场、情绪等特征               │
-└─────────────────────┬───────────────────────────────────┘
-                      ▼
-┌─────────────────────────────────────────────────────────┐
-│  2. 训练 ML 模型                                         │
-│     - 使用 train_days 数据训练 CatBoost 模型              │
-│     - 输出特征重要性 TOP 10                               │
-└─────────────────────┬───────────────────────────────────┘
-                      ▼
-┌─────────────────────────────────────────────────────────┐
-│  3. 运行多策略回测                                        │
-│     - 加载优化参数（如有）                                │
-│     - 对比 13 种策略在 backtest_days 窗口内的表现          │
-└─────────────────────┬───────────────────────────────────┘
-                      ▼
-┌─────────────────────────────────────────────────────────┐
-│  4. 输出各策略决策                                        │
-│     - 每种策略的买入/持有/卖出信号                        │
-│     - 置信度、回测收益、夏普比率                          │
-└─────────────────────┬───────────────────────────────────┘
-                      ▼
-┌─────────────────────────────────────────────────────────┐
-│  5. 最终推荐                                              │
-│     - 选择回测表现最优的策略                              │
-│     - 输出最终决策: BUY / HOLD / SELL                    │
-└─────────────────────────────────────────────────────────┘
-```
-
-## 常见问题 (FAQ)
-
-### Q: 模型会自动保存吗？
-
-`decide.py` 每次从头训练、不落盘；`predict.py` 会把模型缓存到 `models/`（加速
-`/predict/quick`）。
-
-### Q: 参数优化结果如何生效？
-
-参数优化后会保存到 `cache/strategy_params.db`，后续运行 `decide.py` 或 `backtest.py` 时会自动读取：
-
-```
-优先级: 股票特定参数 > 市场级别参数 > 默认参数 > 硬编码默认值
-```
-
-### Q: 如何验证参数优化效果？
-
-```bash
-# 1. 先运行优化（保存参数）
-python scripts/explore_params.py --stock 000001.SZ --strategies ma_golden_cross
-
-# 2. 运行回测（会自动使用优化后的参数）
-python scripts/backtest.py --stock 000001.SZ --backtest-days 30
-
-# 3. 对比优化前后的表现
-```
-
-## 缓存管理
-
-```python
-from src.utils.cache import FeatureCache
-
-cache = FeatureCache()
-
-# 查看缓存状态
-cache.get_cache_info('000001.SZ')
-
-# 刷新单个股票缓存
-cache.refresh('000001.SZ')
-
-# 删除单个股票缓存
-cache.delete('000001.SZ')
-
-# 清除所有缓存
-cache.clear_all()
-```
-
-## 特征列表
-
-### 技术特征
-- **移动平均线**：MA5、MA10、MA20、MA60 及价格比率
-- **RSI**：相对强弱指数（14日）
-- **MACD**：快线、慢线、信号线、柱状图
-- **布林带**：上轨、中轨、下轨、带宽、位置
-- **ATR**：平均真实波幅（14日）
-- **随机振荡器**：Stoch_K、Stoch_D（14日）
-- **ADX**：平均方向指数（14日）
-- **MFI**：资金流量指数（14日）
-- **CCI**：顺势指标（14日）
-- **成交量**：MA5、MA20、量比、成交量变化率
-
-### 动量特征
-- 5/10/20日动量
-- 2/3日短期收益
-- 动量加速度（5日动量 - 10日动量）
-
-### 风险调整特征
-- 波动率（20日年化）
-- 类夏普比率（5日收益/波动率）
-- 变异系数
-- 最大回撤（20日窗口）
-
-### 基本面特征
-- PE、PB、ROE、资产负债率
-- 营收增长率、净利润增长率
-- 毛利率、净利率
-
-### 市场特征
-- 大盘指数表现（上证指数/恒生指数/标普500）
-- 资金流向
-- 市场情绪指标
-
-## 回测指标
-
-| 指标 | 说明 |
-|------|------|
-| Total Return | 总收益率 |
-| Buy & Hold | 买入持有收益率 |
-| vs Benchmark | 相对基准超额收益 |
-| Sharpe Ratio | 夏普比率（年化） |
-| Max Drawdown | 最大回撤 |
-| Win Rate | 胜率 |
-| Total Trades | 总交易次数 |
-
-## 配置
-
-编辑 `configs/config.yaml` 修改：
-
-```yaml
-model:
-  catboost:
-    iterations: 500
-    depth: 5
-    learning_rate: 0.02
-    l2_leaf_reg: 7
-    n_estimators: 5      # 集成规模
-  training:              # 标签配置（decide + predict/scan 共用）
-    forward_days: 5
-    threshold: 0.01
-    use_composite_labels: true
-  strategy:
-    min_samples: 30
-    confidence_threshold: 0.30
-
-backtest:
-  initial_cash: 100000
-  commission: 0.001      # 手续费
-  slippage: 0.001        # 滑点
-```
-
-## 极端日期过滤
-
-系统支持自动检测并排除高波动日期，降低极端行情对模型训练的负面影响。
-
-### 功能说明
-
-**目的：**
-- 识别历史数据中的极端波动日期（如暴跌、暴涨、熔断等）
-- 在训练和参数优化时排除这些日期，避免模型学习到异常模式
-- 提高模型在正常市场条件下的预测稳定性
-
-**检测方法：**
-- **日涨跌幅**：超过均值 + N倍标准差的日期
-- **日内振幅**：(最高价 - 最低价) / 开盘价 异常的日期
-- **跳空缺口**：开盘价与前收盘价差异超过2%的日期
-
-### 使用方式
-
-```bash
-# predict.py - 预测时排除极端日期
-python scripts/predict.py --stock 000001.SZ --exclude-dates
-
-# explore_params.py - 参数优化时排除极端日期
-python scripts/explore_params.py --stock 000001.SZ --exclude-dates
-
-# 自定义检测阈值（默认2.0倍标准差）
-python scripts/predict.py --stock 000001.SZ --exclude-dates --exclude-threshold 2.5
-```
-
-### 数据存储
-
-检测到的极端日期会自动保存到 `cache/important_dates.db`，避免重复检测：
-
-```sql
--- 查看已记录的极端日期
-SELECT date, market, description 
-FROM important_dates 
-WHERE event_type = 'high_volatility'
-ORDER BY date DESC;
-```
-
-### API 使用
-
-```python
-from src.utils import get_important_dates_manager
-
-manager = get_important_dates_manager()
-
-# 获取某市场的极端日期
-dates = manager.get_dates_as_list(market='a_share')
-
-# 手动添加重要日期
-manager.add_date(
-    date='2024-02-05',
-    market='a_share',
-    event_type='crisis',
-    description='量化危机引发的异常下跌'
-)
-
-# 从数据自动检测
-detected = manager.detect_high_volatility_dates(df, market='a_share')
-```
-
-### 5. HTTP API 服务
-
-提供 HTTP API 服务，支持快速预测调用：
-
-#### 启动服务
-
-```bash
-# 安装依赖
-pip install fastapi uvicorn
-
-# 启动服务
-python scripts/predict.py --serve --host 0.0.0.0 --port 8000
-```
-
-#### API 端点
+## HTTP API（`predict.py --serve`）
 
 | 端点 | 方法 | 说明 |
 |------|------|------|
+| `/` | GET | Web 页面 |
 | `/health` | GET | 健康检查 |
 | `/predict` | GET | 股票预测（完整参数） |
-| `/predict/quick` | GET | 快速预测（跳过训练/评估/实时价格） |
-| `/predict/cache` | GET | 返回缓存的预测结果 |
-| `/predict/batch` | GET | 批量预测多只股票 |
+| `/predict/quick` | GET | 快速预测（缓存模型，~3s） |
+| `/predict/cache` | GET | 缓存的预测结果 |
+| `/predict/batch` | GET | 批量预测 |
 | `/stocks` | GET | 股票列表（按区域） |
 | `/stocks/{code}/info` | GET | 股票信息 |
 | `/watchlist` | GET | 当前 watchlist（页面动态加载） |
 | `/market-regime` | GET | 各市场篮子趋势状态 + 建议仓位（缓存 1h） |
 
-#### 请求示例
+设置环境变量 `INTERNAL_API_SECRET` 后，预测类 API 需要 `X-Internal-Auth` 头
+（页面"高级设置"里填，存浏览器 localStorage）。
 
-```bash
-# A股预测
-curl "http://localhost:8000/predict?stock=000001.SZ"
+## 每日信号页（GitHub Pages）
 
-# 港股预测
-curl "http://localhost:8000/predict?stock=0700.HK"
+`.github/workflows/daily-signals.yml` 每个交易日北京时间 06:30 自动：
+扫描 watchlist（重训模型）→ 算市场状态 → 生成静态页 → 发布到 Pages。
 
-# 快速模式（跳过训练/评估/实时价格，~3秒）
-curl "http://localhost:8000/predict/quick?stock=000001.SZ"
+- 手动触发：`gh workflow run daily-signals.yml`
+- 页面顶部：**市场状态 + 建议仓位**（组合趋势风控，实测最稳优势）
+- 表格：按**趋势 MA50 强度**降序（实测对单股方向比 ML 更准），含 20 日动量、ML 方向/置信度
 
-# 完整预测（带评估指标）
-curl "http://localhost:8000/predict?stock=000001.SZ&fast_mode=false"
+## 配置（`configs/config.yaml`）
 
-# 批量预测
-curl "http://localhost:8000/predict/batch?stocks=000001.SZ,0700.HK"
+| 段 | 关键项 |
+|------|--------|
+| `data_providers.priority` | 各市场数据源优先级（自动降级） |
+| `model.catboost` | iterations 500 / depth 5 / lr 0.02 / l2 7 / n_estimators 5 |
+| `model.training` | forward_days 5、threshold 0.01、composite 标签权重（0.15/0.15/0.10） |
+| `model.strategy` | min_samples 30、confidence_threshold 0.30 |
+| `cache` | backend auto（设置 Upstash 环境变量则启用 Redis 混合缓存）、ttl_hours 24 |
 
-# 获取缓存结果
-curl "http://localhost:8000/predict/cache?stock=000001.SZ"
+`stocks.txt` 是 watchlist（代码 + 名称），页面与扫描都读它。
 
-# 获取股票列表
-curl "http://localhost:8000/stocks?zone=cn"   # A股
-curl "http://localhost:8000/stocks?zone=hk"   # 港股
-curl "http://localhost:8000/stocks?zone=us"   # 美股
+## 项目结构
 
-# 获取单只股票信息
-curl "http://localhost:8000/stocks/000001.SZ/info"
+```
+├── scripts/
+│   ├── predict.py               # 预测 + HTTP API + Web UI
+│   ├── scan.py                  # 每日扫描 watchlist
+│   ├── build_report.py          # 静态每日信号页
+│   ├── market_regime.py         # 市场状态 + 建议仓位
+│   └── prediction_strategies.py # 个股/市场预测策略配置
+├── src/
+│   ├── data_providers/          # baostock / akshare / yfinance / openbb / tushare
+│   ├── features/                # 技术 / 基本面 / 市场 / 情绪 / 资金流 / alpha（200+ 维）
+│   ├── models/                  # create_labels + CatBoost / LightGBM / XGBoost + 集成
+│   ├── predictors/              # EnsemblePredictor + 技术信号
+│   ├── pipelines/               # 数据 / 模型流水线
+│   ├── display/                 # 预测输出格式化
+│   ├── notification/            # 控制台 / 文件 / webhook 通知
+│   ├── utils/                   # 缓存 / 配置 / 股票信息 / 重要日期 / 策略参数
+│   └── web/index.html           # 零依赖单文件 Web 页面
+├── configs/config.yaml          # 全部生效参数
+├── stocks.txt                   # watchlist
+└── tests/
 ```
 
-#### 性能优化参数
+## 测试
 
-| 参数 | 类型 | 说明 | 默认值 |
-|------|------|------|--------|
-| `fast_mode` | bool | 快速模式，跳过训练/评估/实时价格 | true |
-| `skip_training` | bool | 跳过模型训练（使用缓存模型） | true |
-| `skip_eval` | bool | 跳过模型评估 | true |
-| `skip_realtime` | bool | 跳过实时价格查询 | true |
-| `skip_params` | bool | 跳过优化参数查询 | false |
-| `train_days` | int | 训练天数 | 365 |
-| `threshold` | float | 涨跌阈值 | 读 `config.yaml`（0.01） |
-| `refresh` | bool | 强制刷新数据缓存 | false |
+```bash
+uv run python -m pytest tests/ -q
+uv run python -m ruff check src/ scripts/ tests/
+```
 
-#### 性能对比
+## 部署
 
-| 模式 | 预计耗时 | 适用场景 |
-|------|----------|----------|
-| `/predict/quick` | ~3秒 | 日常快速查询（仅技术分析信号） |
-| `/predict` (fast_mode) | ~5秒 | 快速预测（使用缓存模型） |
-| `/predict` (skip_training) | ~10秒 | 需要评估指标时 |
-| 完整模式 | ~30秒+ | 首次预测/精确分析 |
-
-## License
-
-MIT
+见 [RENDER_DEPLOY.md](RENDER_DEPLOY.md)（本地 / Render / GitHub Pages）。

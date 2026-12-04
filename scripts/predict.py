@@ -321,7 +321,7 @@ def run_prediction(
         except ValueError as e:
             return {"error": str(e)}
 
-    # Canonical label config shared with decide.py (config model.training).
+    # Canonical label config (config model.training).
     # Per-stock strategies may override the threshold; the horizon is global.
     training_cfg = _service.config.get_section("model").get("training", {})
     forward_days = int(training_cfg.get("forward_days", 5))

@@ -53,16 +53,6 @@ uv run python scripts/predict.py --serve
 - **内存**：512MB，建议只用快速模式；完整训练可能 OOM。
 - **磁盘**：无持久化，重启后模型/缓存丢失（快速模式首次预测会稍慢）。
 
-## 可选：Cloudflare Worker API 代理
-
-`wrangler.toml` + `scripts/predict_worker.js` 提供一个带 Bearer 鉴权的边缘
-API 代理（适合给外部程序调用，不是页面必需）：
-
-```bash
-# 修改 wrangler.toml 中 PREDICTION_API_URL 指向你的后端
-npx wrangler deploy
-```
-
 ## 安全
 
 - 页面本身公开；设置环境变量 `INTERNAL_API_SECRET` 后，所有预测 API 需要

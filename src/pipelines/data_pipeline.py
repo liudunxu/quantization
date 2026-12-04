@@ -15,8 +15,7 @@ logger = logging.getLogger(__name__)
 class DataPipeline:
     """数据获取和特征工程流水线
 
-    封装特征获取逻辑，供新脚本复用。
-    不影响现有的 decide.py 和 backtest.py。
+    封装特征获取逻辑，供 predict.py / scan.py 复用。
     """
 
     def __init__(self, cache=None, config=None):

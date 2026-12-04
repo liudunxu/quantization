@@ -13,8 +13,7 @@ logger = logging.getLogger(__name__)
 class ModelPipeline:
     """模型训练和预测流水线
 
-    封装模型训练和预测逻辑，供新脚本复用。
-    不影响现有的 decide.py 和 backtest.py。
+    封装模型训练和预测逻辑，供 predict.py / scan.py 复用。
     """
 
     def __init__(self, config=None):
