@@ -86,9 +86,12 @@ def main():
                 pt, st = probs_to_p(m.predict_proba_batch(ev_t))
                 mv = np.abs(fv) > TH
                 mt = np.abs(ft) > TH
-                val_p.extend(pv[mv]); val_y.extend((fv[mv] > 0).astype(int))
-                test_p.extend(pt[mt]); test_y.extend((ft[mt] > 0).astype(int))
-                test_score.extend(st[mt]); test_fwd.extend(ft[mt])
+                val_p.extend(pv[mv])
+                val_y.extend((fv[mv] > 0).astype(int))
+                test_p.extend(pt[mt])
+                test_y.extend((ft[mt] > 0).astype(int))
+                test_score.extend(st[mt])
+                test_fwd.extend(ft[mt])
             except Exception:
                 continue
 
