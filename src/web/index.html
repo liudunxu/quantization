@@ -107,7 +107,8 @@
   <div id="tab-single">
     <div class="card">
       <div class="row">
-        <input type="text" id="code" placeholder="股票代码，如 0700.HK / 600036.SH / AAPL" value="0700.HK">
+        <input type="text" id="code" list="stock-list" placeholder="股票代码，如 0700.HK / 600036.SH / AAPL" value="0700.HK">
+        <datalist id="stock-list"></datalist>
         <select id="mode">
           <option value="quick" selected>快速（缓存模型，秒级）</option>
           <option value="full">完整（重新训练，较慢）</option>
@@ -131,9 +132,10 @@
   <div id="tab-batch" class="hidden">
     <div class="card">
       <div class="section-title">股票列表（逗号或换行分隔）</div>
-      <textarea id="batch-codes">0700.HK, 9988.HK, 1810.HK, 3690.HK, 600036.SH, 000333.SZ, 601288.SH, AAPL, NVDA, MSFT, TSLA, PDD</textarea>
+      <textarea id="batch-codes">000001.SH, 399001.SZ, 399006.SZ, 603893.SH, 688825.SH, 688012.SH, 000333.SZ, 603986.SH, 600887.SH, 688525.SH, 600031.SH, 601288.SH, 002714.SZ, 688256.SH, 600900.SH, 600036.SH, 000021.SZ, 600584.SH, 600089.SH, 000792.SZ, 688041.SH, 002156.SZ, 600111.SH, 688158.SH, 601138.SH, 000338.SZ, 002475.SZ, 002428.SZ, 688795.SH, 601020.SH, 600362.SH, 688775.SH, 513310.SH, 588080.SH, 518880.SH, 159302.SZ, 159567.SZ, 159632.SZ, 513500.SH, 513050.SH, 159305.SZ, 159870.SZ, HSTECH.HK, 0100.HK, 1385.HK, 2513.HK, 1024.HK, 2020.HK, 0700.HK, 9987.HK, 2015.HK, 3896.HK, 1810.HK, 3690.HK, 9868.HK, 9988.HK, 2097.HK, 1347.HK, 6613.HK, 0522.HK, 0981.HK, 9880.HK, 9961.HK, 3750.HK</textarea>
       <div class="row" style="margin-top:10px">
         <button id="btn-scan">开始扫描</button>
+        <button id="btn-reset-list" class="secondary">重置为自选股</button>
         <span class="status" id="batch-status"></span>
       </div>
     </div>
@@ -159,13 +161,46 @@
 
 <script>
 const $ = s => document.querySelector(s);
-const PRESETS = [
+// Fallback presets; replaced by the live watchlist from /watchlist on load.
+let PRESETS = [
   ["0700.HK","腾讯"], ["9988.HK","阿里"], ["1810.HK","小米"], ["3690.HK","美团"],
   ["600036.SH","招行"], ["000333.SZ","美的"], ["601288.SH","农行"],
   ["AAPL","苹果"], ["NVDA","英伟达"], ["TSLA","特斯拉"], ["PDD","拼多多"],
 ];
+let WATCHLIST = [];
 let batchRows = [];
 let sortKey = "confidence", sortDesc = true;
+
+function renderChips() {
+  const box = $("#chips");
+  box.innerHTML = "";
+  PRESETS.slice(0, 14).forEach(([code, name]) => {
+    const el = document.createElement("span");
+    el.className = "chip"; el.textContent = `${name} ${code}`;
+    el.onclick = () => { $("#code").value = code; predict(); };
+    box.appendChild(el);
+  });
+}
+
+async function loadWatchlist() {
+  try {
+    const resp = await fetch("/watchlist");
+    if (!resp.ok) return;
+    const data = await resp.json();
+    WATCHLIST = data.stocks || [];
+    if (!WATCHLIST.length) return;
+    PRESETS = WATCHLIST.map(s => [s.code, s.name]);
+    renderChips();
+    $("#batch-codes").value = WATCHLIST.map(s => s.code).join(", ");
+    $("#stock-list").innerHTML = WATCHLIST
+      .map(s => `<option value="${s.code}">${s.name}</option>`).join("");
+  } catch {}
+}
+renderChips();
+loadWatchlist();
+$("#btn-reset-list").addEventListener("click", () => {
+  if (WATCHLIST.length) $("#batch-codes").value = WATCHLIST.map(s => s.code).join(", ");
+});
 
 // API key persistence
 $("#apikey").value = localStorage.getItem("api_key") || "";
@@ -197,14 +232,6 @@ document.querySelectorAll(".tab").forEach(t => t.addEventListener("click", () =>
   $("#tab-single").classList.toggle("hidden", t.dataset.tab !== "single");
   $("#tab-batch").classList.toggle("hidden", t.dataset.tab !== "batch");
 }));
-
-// Preset chips
-PRESETS.forEach(([code, name]) => {
-  const el = document.createElement("span");
-  el.className = "chip"; el.textContent = `${name} ${code}`;
-  el.onclick = () => { $("#code").value = code; predict(); };
-  $("#chips").appendChild(el);
-});
 
 function fmtPct(x) { return (x == null || isNaN(x)) ? "-" : (x * 100).toFixed(1) + "%"; }
 function dirClass(d) { return "dir-" + (d || "NEUTRAL").toUpperCase(); }

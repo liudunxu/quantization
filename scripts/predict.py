@@ -730,7 +730,7 @@ def start_server(host: str = "127.0.0.1", port: int = 8000):
 
     @app.middleware("http")
     async def internal_auth_middleware(request, call_next):
-        if request.url.path in ("/", "/health", "/docs", "/openapi.json", "/favicon.ico"):
+        if request.url.path in ("/", "/health", "/docs", "/openapi.json", "/favicon.ico", "/watchlist"):
             return await call_next(request)
         if INTERNAL_SECRET:
             auth = request.headers.get("X-Internal-Auth")
@@ -750,6 +750,18 @@ def start_server(host: str = "127.0.0.1", port: int = 8000):
     @app.get("/health")
     async def health():
         return {"status": "ok", "service": "stock-prediction-api", "version": "2.0.0"}
+
+    @app.get("/watchlist")
+    async def watchlist():
+        """Current watchlist (stocks.txt) with display names — the web UI
+        loads this so the page always matches the configured list."""
+        from scripts.scan import load_watchlist
+
+        codes = load_watchlist()
+        return {
+            "stocks": [{"code": c, "name": STOCK_NAMES.get(c, c)} for c in codes],
+            "count": len(codes),
+        }
 
     @app.get("/")
     async def web_ui():
