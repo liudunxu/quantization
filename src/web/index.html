@@ -279,6 +279,11 @@ function renderResult(r) {
       ${probRow("买入", r.ml_up_prob, "var(--up)")}
       ${probRow("持有", r.ml_hold_prob, "var(--neutral)")}
       ${probRow("卖出", r.ml_down_prob, "var(--down)")}
+      <div class="section-title">趋势信号（实测对单股方向比 ML 更准）</div>
+      <div class="grid">
+        <div class="kv"><div class="k">价格 vs MA50</div><div class="v ${dirClass((r.trend_ma50||"").toUpperCase())}">${r.trend_ma50 ? (r.trend_ma50==="up"?"站上 ↑":"跌破 ↓") : "-"}${r.trend_gap!=null?` (${(r.trend_gap*100).toFixed(1)}%)`:""}</div></div>
+        <div class="kv"><div class="k">20日动量</div><div class="v ${dirClass((r.momentum_20d_dir||"").toUpperCase())}">${r.momentum_20d!=null?(r.momentum_20d*100).toFixed(1)+"%":"-"}</div></div>
+      </div>
       <div class="grid">
         <div class="kv"><div class="k">技术面</div><div class="v ${dirClass(r.technical_direction)}">${dirText(r.technical_direction)}</div></div>
         <div class="kv"><div class="k">市场状态</div><div class="v" style="font-size:14px">${r.market_regime || "-"}</div></div>

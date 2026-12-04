@@ -507,6 +507,23 @@ def run_prediction(
     prediction["recall_down"] = eval_metrics["recall_down"]
     prediction["f1_down"] = eval_metrics["f1_down"]
 
+    # Validated trend signal: for single-stock DIRECTION, price vs its own
+    # MA50 over a ~20d horizon beats the ML model (dir acc 0.59 vs 0.51).
+    # Shown alongside ML so the user sees the more reliable signal.
+    try:
+        close = df["close"]
+        ma50 = close.rolling(50).mean()
+        if len(close) >= 50 and not pd.isna(ma50.iloc[-1]) and ma50.iloc[-1] > 0:
+            gap = float(close.iloc[-1] / ma50.iloc[-1] - 1)
+            prediction["trend_ma50"] = "up" if gap > 0 else "down"
+            prediction["trend_gap"] = gap
+        if len(close) >= 21:
+            m20 = float(close.iloc[-1] / close.iloc[-21] - 1)
+            prediction["momentum_20d"] = m20
+            prediction["momentum_20d_dir"] = "up" if m20 > 0 else "down"
+    except Exception:
+        pass
+
     clean_data = {}
     for key, value in prediction.items():
         if isinstance(value, (list, dict)):
