@@ -353,6 +353,14 @@ function renderBatch() {
     const cmp = typeof va === "number" ? va - vb : String(va || "").localeCompare(String(vb || ""));
     return sortDesc ? -cmp : cmp;
   });
+  // header sort feedback (arrows) so clicking is visibly responsive
+  const labels = {stock_code:"代码", stock_name:"名称", direction:"方向",
+                  confidence:"置信度", current_price:"现价", target_date:"预测至"};
+  document.querySelectorAll("#batch-table th").forEach(th => {
+    const key = th.dataset.sort;
+    if (!key) return;
+    th.textContent = (labels[key] || "") + (key === sortKey ? (sortDesc ? " ↓" : " ↑") : " ⇅");
+  });
   $("#batch-table tbody").innerHTML = rows.map(r => `
     <tr class="clickable" data-code="${r.stock_code || ""}">
       <td>${r.stock_code || ""}</td>
