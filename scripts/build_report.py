@@ -43,7 +43,7 @@ TEMPLATE = """<!DOCTYPE html>
 <div class="container">
   <h1>📈 每日股票信号</h1>
   <div class="sub">生成时间：{generated}（北京时间）· 预测窗口终点：{target} ·
-    基于各股最新收盘预测未来数个交易日累计方向（非当日）· 置信度为加权占比校准值，仅供研究参考，不构成投资建议</div>
+    默认按<b>趋势MA50强度</b>排序（实测对单股方向比ML更准）· 基于最新收盘预测未来数日方向（非当日）· 仅供研究参考，不构成投资建议</div>
   <div class="card">
     {table}
   </div>
@@ -54,7 +54,7 @@ TEMPLATE = """<!DOCTYPE html>
   const table = document.querySelector('table');
   if (!table) return;
   const ths = table.querySelectorAll('th[data-i]');
-  let sortI = 3, desc = true;  // 默认: 置信度降序
+  let sortI = 2, desc = true;  // 默认: 趋势MA50强度降序（实测比ML更准）
   function apply() {{
     const tbody = table.tBodies[0];
     const rows = Array.from(tbody.rows);
@@ -75,7 +75,7 @@ TEMPLATE = """<!DOCTYPE html>
   ths.forEach(th => th.addEventListener('click', () => {{
     const i = +th.dataset.i;
     if (i === sortI) desc = !desc;
-    else {{ sortI = i; desc = (i === 2 || i === 3 || i === 4); }}
+    else {{ sortI = i; desc = ![0, 1, 7].includes(i); }}
     apply();
   }}));
   apply();
@@ -96,7 +96,7 @@ def build(rows, generated, target):
     if not rows:
         table = '<p style="color:var(--muted)">今日无信号（扫描失败或全部为中性）。</p>'
     else:
-        rows = sorted(rows, key=lambda r: r.get("confidence", 0), reverse=True)
+        rows = sorted(rows, key=lambda r: (r.get("trend_gap") if r.get("trend_gap") is not None else -999), reverse=True)
         body = []
         dir_rank = {"UP": 2, "NEUTRAL": 1, "DOWN": 0}
         for r in rows:
@@ -108,9 +108,23 @@ def build(rows, generated, target):
                 else "；".join((r.get("bearish_factors") or [])[:2])
             code, name = r.get("stock_code", ""), r.get("stock_name", "")
             target = r.get("target_date", "")
+            gap = r.get("trend_gap")
+            trend = r.get("trend_ma50")
+            if gap is not None:
+                trend_str = f"{'站上' if trend == 'up' else '跌破'} {gap * 100:+.1f}%"
+                trend_cls = "UP" if trend == "up" else "DOWN"
+                trend_v = gap
+            else:
+                trend_str, trend_cls, trend_v = "-", "NEUTRAL", -999
+            m20 = r.get("momentum_20d")
+            m20_str = f"{m20 * 100:+.1f}%" if m20 is not None else "-"
+            m20_cls = "UP" if (m20 or 0) > 0 else "DOWN"
+            m20_v = m20 if m20 is not None else -999
             body.append(
                 f"<tr><td data-v='{code}'>{code}</td>"
                 f"<td data-v='{name}'>{name}</td>"
+                f"<td data-v='{trend_v}' class='{trend_cls}'>{trend_str}</td>"
+                f"<td data-v='{m20_v}' class='{m20_cls}'>{m20_str}</td>"
                 f"<td data-v='{dir_rank.get(d, 1)}' class='{d}'>{dir_text(d)}</td>"
                 f"<td data-v='{conf}'>{conf:.0%}</td>"
                 f"<td data-v='{price if price is not None else -1}'>{price_str}</td>"
@@ -120,8 +134,9 @@ def build(rows, generated, target):
         table = (
             "<table><thead><tr>"
             "<th data-i='0'>代码</th><th data-i='1'>名称</th>"
-            "<th data-i='2'>方向</th><th data-i='3'>置信度</th>"
-            "<th data-i='4'>现价</th><th data-i='5'>预测至</th>"
+            "<th data-i='2'>趋势MA50</th><th data-i='3'>20日动量</th>"
+            "<th data-i='4'>ML方向</th><th data-i='5'>ML置信度</th>"
+            "<th data-i='6'>现价</th><th data-i='7'>预测至</th>"
             "<th>主要因素</th>"
             "</tr></thead><tbody>" + "".join(body) + "</tbody></table>"
         )
