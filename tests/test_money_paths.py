@@ -15,7 +15,6 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.models.trainer import StockTradingModel
-from src.utils.strategy_params import StrategyParamManager
 
 
 def make_prices(n=60, start=10.0, end=12.0):
@@ -73,27 +72,6 @@ class TestTrainerServing(unittest.TestCase):
         batch = m.predict_batch(df.iloc[-10:])[-1]
         self.assertEqual(single[0], batch[0])
         self.assertAlmostEqual(single[1], batch[1], places=9)
-class TestStrategyParams(unittest.TestCase):
-    def test_market_params_update_replaces_not_duplicates(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as tmp:
-            mgr = StrategyParamManager(db_path=str(Path(tmp) / "params.db"))
-            mgr.set_market_params("a_share", {"ml_confidence_threshold": 0.30})
-            mgr.set_market_params("a_share", {"ml_confidence_threshold": 0.55})
-            got = mgr.get_market_params("a_share")
-            self.assertAlmostEqual(got["ml_confidence_threshold"], 0.55)
-            rows = mgr.list_params(market="a_share")["market_params"]
-            self.assertEqual(len(rows), 1)
-
-    def test_stock_params_outrank_market(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as tmp:
-            mgr = StrategyParamManager(db_path=str(Path(tmp) / "params.db"))
-            mgr.set_market_params("hk", {"ml_confidence_threshold": 0.30})
-            mgr.set_market_params("hk", {"ml_confidence_threshold": 0.60},
-                                  stock_code="0700.HK")
-            got = mgr.get_market_params("hk", stock_code="0700.HK")
-            self.assertAlmostEqual(got["ml_confidence_threshold"], 0.60)
 
 
 class TestFeatureIntegrity(unittest.TestCase):

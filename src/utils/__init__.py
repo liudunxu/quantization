@@ -10,7 +10,6 @@ from .stock_info import (
     StockInfoResolver,
     format_stock_code,
 )
-from .strategy_params import StrategyParamManager, get_param_manager
 
 __all__ = [
     "FeatureCache",
@@ -22,8 +21,6 @@ __all__ = [
     "StockInfo",
     "StockInfoResolver",
     "format_stock_code",
-    "StrategyParamManager",
-    "get_param_manager",
     "ImportantDatesManager",
     "get_important_dates_manager",
 ]

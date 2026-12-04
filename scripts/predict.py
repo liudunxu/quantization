@@ -44,7 +44,6 @@ from src.utils import (
     get_cache,
     get_config,
     get_important_dates_manager,
-    get_param_manager,
 )
 from src.utils.stock_info import STOCK_NAMES, ZONE_SUFFIX
 
@@ -66,7 +65,6 @@ class PredictionService:
         self._lock = threading.RLock()
         self._config = None
         self._cache = None
-        self._param_manager = None
         self._dates_manager = None
         self._data_pipeline = None
         self._model_pipeline = None
@@ -94,14 +92,6 @@ class PredictionService:
                 if self._cache is None:
                     self._cache = get_cache(self.config.get("data.cache_dir", "cache"))
         return self._cache
-
-    @property
-    def param_manager(self):
-        if self._param_manager is None:
-            with self._lock:
-                if self._param_manager is None:
-                    self._param_manager = get_param_manager()
-        return self._param_manager
 
     @property
     def dates_manager(self):
