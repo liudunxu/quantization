@@ -728,6 +728,7 @@ def main():
 
 
 _executor = ThreadPoolExecutor(max_workers=8)
+_regime_cache = {"data": None, "ts": 0.0}  # market regime cached 1h
 
 
 def start_server(host: str = "127.0.0.1", port: int = 8000):
@@ -750,7 +751,7 @@ def start_server(host: str = "127.0.0.1", port: int = 8000):
 
     @app.middleware("http")
     async def internal_auth_middleware(request, call_next):
-        if request.url.path in ("/", "/health", "/docs", "/openapi.json", "/favicon.ico", "/watchlist"):
+        if request.url.path in ("/", "/health", "/docs", "/openapi.json", "/favicon.ico", "/watchlist", "/market-regime"):
             return await call_next(request)
         if INTERNAL_SECRET:
             auth = request.headers.get("X-Internal-Auth")
@@ -782,6 +783,25 @@ def start_server(host: str = "127.0.0.1", port: int = 8000):
             "stocks": [{"code": c, "name": STOCK_NAMES.get(c, c)} for c in codes],
             "count": len(codes),
         }
+
+    @app.get("/market-regime")
+    async def market_regime():
+        """Per-market basket trend regime + suggested exposure (cached 1h).
+
+        The validated risk-management edge: equal-weight basket vs MA50.
+        """
+        import time as _t
+
+        from scripts.market_regime import compute_market_regime
+
+        now = _t.time()
+        if _regime_cache["data"] is not None and now - _regime_cache["ts"] < 3600:
+            return _regime_cache["data"]
+        loop = asyncio.get_event_loop()
+        data = await loop.run_in_executor(_executor, compute_market_regime)
+        _regime_cache["data"] = data
+        _regime_cache["ts"] = now
+        return data
 
     @app.get("/")
     async def web_ui():

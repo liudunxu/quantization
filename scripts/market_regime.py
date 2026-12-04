@@ -62,29 +62,22 @@ def basket_regime(dfs):
     return out
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--max-stocks", type=int, default=60)
-    ap.add_argument("--days", type=int, default=400)
-    ap.add_argument("--out", type=str, default=None)
-    ap.add_argument("--codes", type=str, default=None)
-    args = ap.parse_args()
-
+def compute_market_regime(codes=None, days=400, max_stocks=60):
+    """Compute per-market basket regime + suggested exposure (importable)."""
     from scripts.scan import load_watchlist
-    codes = args.codes.split(",") if args.codes else load_watchlist()[: args.max_stocks]
-
+    if codes is None:
+        codes = load_watchlist()[:max_stocks]
     groups = {"A股": {}, "港股": {}, "美股": {}}
     for c in codes:
         c = c.strip()
         try:
-            df = fetch_stock_data(c, days=args.days)
+            df = fetch_stock_data(c, days=days)
             if df is None or len(df) < 120:
                 continue
             g = "A股" if c.endswith((".SH", ".SZ")) else "港股" if c.endswith(".HK") else "美股"
             groups[g][c] = df.reset_index(drop=True)
         except Exception as e:
             print(f"  skip {c}: {str(e)[:40]}", file=sys.stderr)
-
     cst = timezone(timedelta(hours=8))
     result = {"generated": datetime.now(cst).strftime("%Y-%m-%d %H:%M"), "markets": {}}
     for g, dfs in groups.items():
@@ -93,9 +86,23 @@ def main():
         reg = basket_regime(dfs)
         if reg:
             result["markets"][g] = reg
-            print(f"{g}: {reg['regime']} (MA50 {reg.get('ma50')}, "
-                  f"gap {reg.get('gap50', 0):+.1%}) -> 建议仓位 {reg['suggested_exposure']:.0%} "
-                  f"[{reg['trend_strength']}/3 均线上方]")
+    return result
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--max-stocks", type=int, default=60)
+    ap.add_argument("--days", type=int, default=400)
+    ap.add_argument("--out", type=str, default=None)
+    ap.add_argument("--codes", type=str, default=None)
+    args = ap.parse_args()
+
+    codes = args.codes.split(",") if args.codes else None
+    result = compute_market_regime(codes=codes, days=args.days, max_stocks=args.max_stocks)
+    for g, reg in result["markets"].items():
+        print(f"{g}: {reg['regime']} (MA50 {reg.get('ma50')}, "
+              f"gap {reg.get('gap50', 0):+.1%}) -> 建议仓位 {reg['suggested_exposure']:.0%} "
+              f"[{reg['trend_strength']}/3 均线上方]")
 
     if args.out:
         Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=2))

@@ -98,6 +98,8 @@
     <span class="sub">CatBoost 集成模型 · A股 / 港股 / 美股 · 基于最新收盘预测未来数日方向（非当日）· 仅供研究参考，不构成投资建议</span>
   </header>
 
+  <div id="regime-banner"></div>
+
   <div class="tabs">
     <div class="tab active" data-tab="single">单股预测</div>
     <div class="tab" data-tab="batch">批量扫描</div>
@@ -201,6 +203,30 @@ async function loadWatchlist() {
 }
 renderChips();
 loadWatchlist();
+
+async function loadRegime() {
+  try {
+    const resp = await fetch("/market-regime");
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const markets = data.markets || {};
+    const cards = Object.entries(markets).map(([g, m]) => {
+      const bull = m.regime === "bull";
+      const color = bull ? "var(--up)" : "var(--down)";
+      const state = bull ? "多头" : "空头";
+      const gap = m.gap50 != null ? `MA50 ${(m.gap50*100).toFixed(1)}%` : "MA50 n/a";
+      return `<div class="kv"><div class="k">${g}（${m.n||0}只篮子）</div>
+        <div class="v" style="color:${color}">${state} · 建议仓位 ${(m.suggested_exposure*100).toFixed(0)}%</div>
+        <div style="font-size:12px;color:var(--muted)">${gap} · ${m.trend_strength||0}/3 均线上方</div></div>`;
+    }).join("");
+    if (cards) {
+      $("#regime-banner").innerHTML = `<div class="card" style="margin-bottom:16px">
+        <div style="font-size:13px;color:var(--muted);margin-bottom:10px">市场状态 · 建议仓位（等权篮子趋势风控 — 实测最稳优势）</div>
+        <div class="grid">${cards}</div></div>`;
+    }
+  } catch {}
+}
+loadRegime();
 $("#btn-reset-list").addEventListener("click", () => {
   if (WATCHLIST.length) $("#batch-codes").value = WATCHLIST.map(s => s.code).join(", ");
 });
