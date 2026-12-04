@@ -219,6 +219,13 @@ def main():
     if args.verbose:
         logging.getLogger().setLevel(logging.DEBUG)
 
+    # JSON mode: keep stdout pure JSON (banners go to stderr) so callers
+    # can redirect stdout straight into a file.
+    def info(*a, **k):
+        if args.output == "json":
+            k.setdefault("file", sys.stderr)
+        print(*a, **k)
+
     codes = load_watchlist(args.watchlist)
     if not codes:
         print("Error: No stock codes found in watchlist")
@@ -226,13 +233,13 @@ def main():
 
     if args.zone:
         codes = filter_by_zone(codes, args.zone)
-        print(f"\n  Zone filter: {args.zone} -> {len(codes)} stocks")
+        info(f"\n  Zone filter: {args.zone} -> {len(codes)} stocks")
 
-    print()
-    print("=" * 60)
-    print(f"  STOCK SCANNER - {date.today().isoformat()}")
-    print(f"  Scanning {len(codes)} stocks...")
-    print("=" * 60)
+    info()
+    info("=" * 60)
+    info(f"  STOCK SCANNER - {date.today().isoformat()}")
+    info(f"  Scanning {len(codes)} stocks...")
+    info("=" * 60)
 
     results = scan_stocks(
         codes=codes,
