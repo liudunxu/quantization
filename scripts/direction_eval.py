@@ -69,6 +69,8 @@ def main():
     for h in [int(x) for x in args.horizons.split(",")]:
         val_p, val_y = [], []
         test_p, test_y, test_score, test_fwd = [], [], [], []
+        trend_pred = {L: [] for L in (20, 50, 100, 200)}
+        trend_actual = []
         for c, df in dfs.items():
             n = len(df)
             tr_end, va_end = int(n * 0.6), int(n * 0.75)
@@ -77,15 +79,23 @@ def main():
             test = df.iloc[va_end:]
             if len(train) < 80 or len(val) < h + 10 or len(test) < h + 10:
                 continue
+            # trend baselines: stock close vs its own MA(L) -> direction
+            close = df["close"]
+            ev_t, ft = fwd(test, h)
+            mt = np.abs(ft) > TH
+            test_idx = np.arange(va_end, va_end + len(ev_t))
+            for L in trend_pred:
+                ma = close.rolling(L).mean()
+                sig = np.sign(close - ma).iloc[test_idx].values
+                trend_pred[L].extend(sig[mt])
+            trend_actual.extend(np.sign(ft[mt]))
             try:
                 m = StockTradingModel(CFG)
                 m.train(train, forward_days=h, threshold=TH)
                 ev_v, fv = fwd(val, h)
-                ev_t, ft = fwd(test, h)
                 pv, sv = probs_to_p(m.predict_proba_batch(ev_v))
                 pt, st = probs_to_p(m.predict_proba_batch(ev_t))
                 mv = np.abs(fv) > TH
-                mt = np.abs(ft) > TH
                 val_p.extend(pv[mv])
                 val_y.extend((fv[mv] > 0).astype(int))
                 test_p.extend(pt[mt])
@@ -129,6 +139,13 @@ def main():
             if mask.sum() >= 5:
                 print(f"    p[{lo:.1f},{hi:.1f}): pred={cal_p[mask].mean():.2f} "
                       f"actual={test_y[mask].mean():.2f} n={mask.sum()}")
+        # trend baselines (single-stock time-series momentum)
+        ta = np.array(trend_actual)
+        print("  trend baselines (close vs own MA, direction accuracy):")
+        for L in (20, 50, 100, 200):
+            tp = np.array(trend_pred[L])
+            if len(tp) == len(ta) and len(ta) > 0:
+                print(f"    MA{L:<3}: {(tp == ta).mean():.3f}  (n={len(ta)})")
 
 
 if __name__ == "__main__":
