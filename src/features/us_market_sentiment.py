@@ -388,11 +388,3 @@ class USMarketSentimentFeatures(BaseFeatureExtractor):
         )
 
         return features
-
-
-def get_us_market_sentiment_features(
-    stock_code: str, days: int = 120, cache: Optional[FeatureCache] = None
-) -> pd.DataFrame:
-    """Get US market sentiment features for a stock."""
-    extractor = USMarketSentimentFeatures(cache)
-    return extractor.get_or_extract(stock_code, days=days)

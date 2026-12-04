@@ -1,9 +1,8 @@
-"""Unit tests for important dates manager and performance monitoring."""
+"""Unit tests for important dates manager."""
 
 import shutil
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
@@ -13,13 +12,6 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.utils.important_dates import ImportantDatesManager
-from src.utils.perf_monitor import (
-    PerformanceTracker,
-    Timer,
-    get_tracker,
-    perf_timer,
-    timing_decorator,
-)
 
 
 class TestImportantDatesManager(unittest.TestCase):
@@ -149,67 +141,6 @@ class TestImportantDatesManager(unittest.TestCase):
         dates = self.manager.get_dates(market="a_share", event_type="policy")
         self.assertEqual(len(dates), 1)
         self.assertEqual(dates.iloc[0]["event_type"], "policy")
-
-
-class TestPerformanceMonitor(unittest.TestCase):
-    """Test performance monitoring utilities."""
-
-    def test_timer_context_manager(self):
-        """Test Timer context manager."""
-        with Timer("test_operation") as timer:
-            time.sleep(0.05)
-
-        self.assertGreater(timer.elapsed, 0.04)
-        self.assertLess(timer.elapsed, 0.2)
-
-    def test_timing_decorator(self):
-        """Test timing decorator."""
-
-        @timing_decorator("test_func")
-        def slow_function():
-            time.sleep(0.05)
-            return 42
-
-        result = slow_function()
-        self.assertEqual(result, 42)
-
-    def test_perf_timer_context(self):
-        """Test perf_timer context manager."""
-        with perf_timer("test_block") as timer:
-            time.sleep(0.05)
-
-        self.assertGreater(timer.elapsed, 0.04)
-
-    def test_performance_tracker_record(self):
-        """Test recording performance metrics."""
-        tracker = PerformanceTracker()
-        tracker.record("operation_a", 1.0)
-        tracker.record("operation_a", 2.0)
-        tracker.record("operation_b", 3.0)
-
-        summary = tracker.get_summary()
-        self.assertEqual(summary["operation_a"]["count"], 2)
-        self.assertAlmostEqual(summary["operation_a"]["avg"], 1.5)
-        self.assertEqual(summary["operation_a"]["min"], 1.0)
-        self.assertEqual(summary["operation_a"]["max"], 2.0)
-        self.assertEqual(summary["operation_b"]["count"], 1)
-
-    def test_performance_tracker_reset(self):
-        """Test resetting performance tracker."""
-        tracker = PerformanceTracker()
-        tracker.record("op", 1.0)
-        tracker.reset()
-
-        summary = tracker.get_summary()
-        self.assertEqual(len(summary), 0)
-
-    def test_global_tracker(self):
-        """Test global tracker singleton."""
-        tracker = get_tracker()
-        self.assertIsInstance(tracker, PerformanceTracker)
-
-        tracker2 = get_tracker()
-        self.assertIs(tracker, tracker2)
 
 
 if __name__ == "__main__":

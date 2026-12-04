@@ -290,11 +290,3 @@ class MultiModelEnsemble(BaseModel):
 
         return result
 
-    def get_model_info(self) -> Dict[str, Any]:
-        """Get information about trained models."""
-        return {
-            "available_models": self.available_models,
-            "trained_models": list(self.models.keys()),
-            "model_weights": self.model_weights,
-            "is_trained": self.is_trained,
-        }

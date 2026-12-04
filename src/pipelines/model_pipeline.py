@@ -1,7 +1,7 @@
 """模型训练和预测流水线 - 复用现有 StockTradingModel"""
 
 import logging
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 import pandas as pd
 
@@ -157,25 +157,6 @@ class ModelPipeline:
             "action": action,
             "current_price": current_price,
         }
-
-    def evaluate_accuracy(
-        self,
-        model: StockTradingModel,
-        eval_df: pd.DataFrame,
-        threshold: float = 0.0,
-    ) -> float:
-        """评估模型准确率
-
-        Args:
-            model: 训练好的模型
-            eval_df: 评估数据
-            threshold: 涨跌阈值
-
-        Returns:
-            准确率 (0-1)
-        """
-        metrics = self.evaluate_metrics(model, eval_df, threshold)
-        return metrics["accuracy"]
 
     def evaluate_metrics(
         self,
@@ -363,65 +344,3 @@ class ModelPipeline:
             "fn_down": fn_down,
         }
 
-    def get_feature_contributions(
-        self,
-        model: StockTradingModel,
-        latest_df: pd.DataFrame,
-        top_n: int = 5,
-    ) -> Dict[str, List[Dict[str, Any]]]:
-        """获取特征贡献
-
-        分析哪些特征对预测影响最大。
-
-        Args:
-            model: 训练好的模型
-            latest_df: 最新特征数据
-            top_n: 返回前N个特征
-
-        Returns:
-            包含 positive 和 negative 特征贡献的字典
-        """
-        importance = model.get_feature_importance()
-
-        if importance.empty:
-            return {"positive": [], "negative": []}
-
-        # 获取top特征
-        top_features = importance.head(top_n)
-
-        # 分类正负贡献
-        positive = []
-        negative = []
-
-        for _, row in top_features.iterrows():
-            feature_name = row["feature"]
-            importance_val = row["importance"]
-
-            # 获取特征值
-            if feature_name in latest_df.columns:
-                value = latest_df[feature_name].iloc[0]
-            else:
-                value = None
-
-            feature_info = {
-                "name": feature_name,
-                "importance": importance_val,
-                "value": value,
-            }
-
-            # 根据特征类型判断正负贡献
-            if any(
-                keyword in feature_name
-                for keyword in ["rsi", "momentum", "returns", "ma_ratio"]
-            ):
-                if value is not None and value > 0:
-                    positive.append(feature_info)
-                else:
-                    negative.append(feature_info)
-            else:
-                positive.append(feature_info)
-
-        return {
-            "positive": positive[:top_n],
-            "negative": negative[:top_n],
-        }

@@ -98,16 +98,6 @@ class SQLiteFeatureCache:
         buffer = io.BytesIO(data)
         return pd.read_parquet(buffer)
 
-    def get_latest_date(
-        self, stock_code: str, feature_type: str, params: Optional[Dict] = None
-    ) -> Optional[pd.Timestamp]:
-        """Get the latest date in cached data."""
-        df = self.get(stock_code, feature_type, params)
-        if df is None or df.empty or "date" not in df.columns:
-            return None
-        df["date"] = pd.to_datetime(df["date"])
-        return df["date"].max()
-
     def merge_and_update(
         self,
         stock_code: str,
@@ -238,41 +228,6 @@ class SQLiteFeatureCache:
                 (stock_code, feature_type, cache_key, data),
             )
             conn.commit()
-
-    def get_by_date_range(
-        self,
-        stock_code: str,
-        feature_type: str,
-        start_date: str,
-        end_date: str,
-        params: Optional[Dict] = None,
-    ) -> Optional[pd.DataFrame]:
-        """Get cached features for a stock within a date range."""
-        df = self.get(stock_code, feature_type, params)
-        if df is None:
-            return None
-
-        if "date" in df.columns:
-            df["date"] = pd.to_datetime(df["date"])
-            mask = (df["date"] >= start_date) & (df["date"] <= end_date)
-            return df[mask]
-        return df
-
-    def get_latest(
-        self,
-        stock_code: str,
-        feature_type: str,
-        n: int = 30,
-        params: Optional[Dict] = None,
-    ) -> Optional[pd.DataFrame]:
-        """Get latest N rows of cached features."""
-        df = self.get(stock_code, feature_type, params)
-        if df is None:
-            return None
-
-        if "date" in df.columns:
-            df = df.sort_values("date")
-        return df.tail(n)
 
     def refresh(self, stock_code: str) -> List[str]:
         """Refresh cache for a stock."""
@@ -605,49 +560,6 @@ class RedisFeatureCache:
         self.set(stock_code, feature_type, combined, params)
         return combined
 
-    def get_latest_date(
-        self, stock_code: str, feature_type: str, params: Optional[Dict] = None
-    ) -> Optional[pd.Timestamp]:
-        """Get the latest date in cached data."""
-        df = self.get(stock_code, feature_type, params)
-        if df is None or df.empty or "date" not in df.columns:
-            return None
-        df["date"] = pd.to_datetime(df["date"])
-        return df["date"].max()
-
-    def get_by_date_range(
-        self,
-        stock_code: str,
-        feature_type: str,
-        start_date: str,
-        end_date: str,
-        params: Optional[Dict] = None,
-    ) -> Optional[pd.DataFrame]:
-        """Get cached features within a date range."""
-        df = self.get(stock_code, feature_type, params)
-        if df is None:
-            return None
-        if "date" in df.columns:
-            df["date"] = pd.to_datetime(df["date"])
-            mask = (df["date"] >= start_date) & (df["date"] <= end_date)
-            return df[mask]
-        return df
-
-    def get_latest(
-        self,
-        stock_code: str,
-        feature_type: str,
-        n: int = 30,
-        params: Optional[Dict] = None,
-    ) -> Optional[pd.DataFrame]:
-        """Get latest N rows."""
-        df = self.get(stock_code, feature_type, params)
-        if df is None:
-            return None
-        if "date" in df.columns:
-            df = df.sort_values("date")
-        return df.tail(n)
-
     def refresh(self, stock_code: str) -> List[str]:
         """Delete all cached features for a stock. Returns deleted feature types."""
         if not self._is_available():
@@ -869,49 +781,6 @@ class HybridCache:
 
         self.set(stock_code, feature_type, combined, params)
         return combined
-
-    def get_latest_date(
-        self, stock_code: str, feature_type: str, params: Optional[Dict] = None
-    ) -> Optional[pd.Timestamp]:
-        """Get latest date from cache."""
-        df = self.get(stock_code, feature_type, params)
-        if df is None or df.empty or "date" not in df.columns:
-            return None
-        df["date"] = pd.to_datetime(df["date"])
-        return df["date"].max()
-
-    def get_by_date_range(
-        self,
-        stock_code: str,
-        feature_type: str,
-        start_date: str,
-        end_date: str,
-        params: Optional[Dict] = None,
-    ) -> Optional[pd.DataFrame]:
-        """Get cached features within a date range."""
-        df = self.get(stock_code, feature_type, params)
-        if df is None:
-            return None
-        if "date" in df.columns:
-            df["date"] = pd.to_datetime(df["date"])
-            mask = (df["date"] >= start_date) & (df["date"] <= end_date)
-            return df[mask]
-        return df
-
-    def get_latest(
-        self,
-        stock_code: str,
-        feature_type: str,
-        n: int = 30,
-        params: Optional[Dict] = None,
-    ) -> Optional[pd.DataFrame]:
-        """Get latest N rows."""
-        df = self.get(stock_code, feature_type, params)
-        if df is None:
-            return None
-        if "date" in df.columns:
-            df = df.sort_values("date")
-        return df.tail(n)
 
     def refresh(self, stock_code: str) -> List[str]:
         """Refresh cache for a stock."""

@@ -172,11 +172,6 @@ class StockInfoResolver:
             return '^GSPC'
         return '^GSPC'
 
-    @staticmethod
-    def get_name(stock_code: str) -> str:
-        return STOCK_NAMES.get(stock_code.upper(), stock_code)
-
-
 def format_stock_code(code: str, exchange: str) -> str:
     if exchange in ['SZ', 'SH']:
         return f"{code}.{exchange}"

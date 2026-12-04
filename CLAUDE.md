@@ -22,10 +22,9 @@ Machine learning-based stock trading decision system supporting A-shares (A股),
 │   ├── display/             # Output formatting
 │   ├── features/           # Feature engineering (technical, fundamental, sentiment, alpha)
 │   ├── models/             # CatBoost/LightGBM/XGBoost + ensemble
-│   ├── optimization/       # Scenario optimization
 │   ├── pipelines/          # Data and model pipelines
 │   ├── predictors/          # Ensemble predictor + technical signals
-│   └── utils/              # Cache, config, stock_info, perf_monitor
+│   └── utils/              # Cache, config, stock_info
 ├── scripts/
 │   ├── decide.py            # Trading decision entry point
 │   ├── backtest.py          # Strategy backtest entry point
@@ -72,7 +71,6 @@ Multi-provider data fetching with automatic fallback. Priority by market:
 **Key Files:**
 - `technical.py`: 36 focused extraction methods
 - `alpha_features.py`: Qlib-style alpha factors
-- `enhanced_sentiment.py`: Combined sentiment scoring
 - `combinator.py`: Feature combination with batch merge optimization
 
 **Cache:** SQLite-based (`cache/feature_cache.db`), never expires, manual refresh via `FeatureCache`.

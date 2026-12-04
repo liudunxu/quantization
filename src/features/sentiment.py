@@ -201,45 +201,6 @@ class SentimentFeatures(BaseFeatureExtractor):
 
         return features
 
-    def get_latest_sentiment(self, stock_code: str) -> Optional[dict]:
-        """Get latest sentiment summary for a stock."""
-        try:
-            df = self.get_or_extract(stock_code, days=30)
-            if df.empty:
-                return None
-
-            latest = df.iloc[-1].to_dict()
-
-            # Add interpretation
-            sentiment_score = latest.get("sentiment_score", 0)
-            if sentiment_score > 0.3:
-                latest["sentiment_label"] = "Positive"
-                latest["sentiment_emoji"] = "🟢"
-            elif sentiment_score < -0.3:
-                latest["sentiment_label"] = "Negative"
-                latest["sentiment_emoji"] = "🔴"
-            else:
-                latest["sentiment_label"] = "Neutral"
-                latest["sentiment_emoji"] = "⚪"
-
-            # Add news summary
-            news_count = latest.get("news_count", 0)
-            if news_count > 10:
-                latest["news_activity"] = "High"
-            elif news_count > 3:
-                latest["news_activity"] = "Moderate"
-            else:
-                latest["news_activity"] = "Low"
-
-            return latest
-
-        except Exception as e:
-            logger.error(
-                f"[{self.feature_type}] Failed to get latest sentiment for {stock_code}: {e}"
-            )
-            return None
-
-
 # Convenience function
 def get_sentiment_features(
     stock_code: str, days: int = 120, cache: Optional[FeatureCache] = None

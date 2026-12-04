@@ -88,21 +88,6 @@ class DataPipeline:
         logger.info(f"Split: train={len(train_df)}, eval={len(eval_df)}")
         return train_df, eval_df
 
-    def get_latest(self, df: pd.DataFrame) -> pd.DataFrame:
-        """获取最新一天的特征
-
-        用于预测下个交易日。
-
-        Args:
-            df: 特征数据
-
-        Returns:
-            仅包含最新一天的 DataFrame
-        """
-        if df.empty:
-            return df
-        return df.iloc[[-1]]
-
     def get_realtime_price(self, stock_code: str) -> Optional[float]:
         """获取实时价格
 

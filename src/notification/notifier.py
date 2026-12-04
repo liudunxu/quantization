@@ -101,65 +101,6 @@ class Notifier:
             level="success" if len(results) > 0 else "info",
         )
 
-    def send_trade_signal(
-        self,
-        stock_code: str,
-        stock_name: str,
-        direction: str,
-        confidence: float,
-        price: float,
-        stop_loss: float = 0.0,
-        take_profit: float = 0.0,
-        bullish_factors: Optional[List[str]] = None,
-        bearish_factors: Optional[List[str]] = None,
-    ):
-        """Send a trade signal notification."""
-        arrow = {"UP": "🟢 买入", "DOWN": "🔴 卖出", "NEUTRAL": "⚪ 观望"}.get(direction, "⚪")
-        lines = [
-            f"{arrow} {direction} {confidence:.0%}",
-            f"  股票: {stock_code} {stock_name}",
-            f"  价格: {price:.2f}",
-        ]
-        if stop_loss > 0:
-            lines.append(f"  止损: {stop_loss:.2f} ({(stop_loss/price-1)*100:+.1f}%)")
-        if take_profit > 0:
-            lines.append(f"  止盈: {take_profit:.2f} ({(take_profit/price-1)*100:+.1f}%)")
-
-        level = "success" if direction == "UP" else ("danger" if direction == "DOWN" else "info")
-
-        self.send(
-            title=f"{direction} Signal: {stock_code} {stock_name}",
-            message="\n".join(lines),
-            level=level,
-            stock_code=stock_code,
-        )
-
-    def send_risk_alert(
-        self,
-        stock_code: str,
-        stock_name: str,
-        alert_type: str,
-        current_price: float,
-        stop_loss: float,
-        detail: str = "",
-    ):
-        """Send a risk alert (stop-loss hit, take-profit hit, etc.)."""
-        lines = [
-            f"⚠️ {alert_type}",
-            f"  股票: {stock_code} {stock_name}",
-            f"  当前价格: {current_price:.2f}",
-            f"  止损价位: {stop_loss:.2f}",
-        ]
-        if detail:
-            lines.append(f"  详情: {detail}")
-
-        self.send(
-            title=f"Risk Alert: {stock_code} - {alert_type}",
-            message="\n".join(lines),
-            level="danger",
-            stock_code=stock_code,
-        )
-
     def _console_send(self, icon: str, title: str, message: str, timestamp: str, level: str):
         color = {"info": "\033[36m", "warning": "\033[33m", "danger": "\033[31m", "success": "\033[32m"}.get(level, "")
         reset = "\033[0m"
@@ -205,20 +146,4 @@ class Notifier:
                 logger.warning(f"Webhook returned {resp.status_code}: {resp.text[:200]}")
         except Exception as e:
             logger.warning(f"Webhook notification failed: {e}")
-
-
-_notifier: Optional[Notifier] = None
-
-
-def get_notifier(
-    console: bool = True,
-    file: bool = True,
-    webhook_url: Optional[str] = None,
-    log_dir: str = DEFAULT_LOG_DIR,
-) -> Notifier:
-    """Get singleton Notifier instance."""
-    global _notifier
-    if _notifier is None:
-        _notifier = Notifier(console=console, file=file, webhook_url=webhook_url, log_dir=log_dir)
-    return _notifier
 

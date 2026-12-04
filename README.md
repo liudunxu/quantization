@@ -421,10 +421,7 @@ quarnt/
 │   ├── pipelines/              # 核心流水线
 │   │   ├── data_pipeline.py    # 数据获取流水线
 │   │   └── model_pipeline.py   # 模型训练/预测流水线
-│   ├── optimization/           # 优化模块
-│   │   └── scenarios.py        # 场景定义
 │   ├── display/                # 显示模块
-│   │   ├── formatters.py       # 输出格式化
 │   │   └── prediction_formatter.py # 预测输出格式化（含风险评估）
 │   ├── features/               # 特征工程
 │   │   ├── technical.py        # 技术指标（100+特征）
@@ -465,7 +462,6 @@ quarnt/
 │       ├── stock_info.py       # 股票信息 + STOCK_NAMES/ZONE_SUFFIX
 │       ├── strategy_params.py   # 策略参数管理
 │       ├── important_dates.py  # 重要日期管理
-│       └── perf_monitor.py     # 性能监控
 ├── scripts/                    # 入口脚本
 │   ├── predict.py              # 预测脚本 + HTTP API (PredictionService)
 │   ├── prediction_strategies.py # 差异化预测策略配置

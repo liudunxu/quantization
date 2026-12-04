@@ -207,51 +207,6 @@ class StopLossCalculator:
         tp = entry_price + atr * multiplier * take_profit_ratio
         return max(stop, 0), tp
 
-    def support_stop(
-        self,
-        entry_price: float,
-        support_price: float,
-        buffer_pct: float = 0.015,
-        take_profit_pct: float = 0.15,
-    ) -> Tuple[float, float]:
-        """Support-level stop-loss with buffer.
-
-        Stop = support * (1 - buffer)
-        """
-        stop = support_price * (1 - buffer_pct)
-        tp = entry_price * (1 + take_profit_pct)
-        return stop, tp
-
-    def trailing_stop(
-        self,
-        entry_price: float,
-        current_price: float,
-        highest_since_entry: float,
-        trail_pct: float = 0.05,
-    ) -> float:
-        """Trailing stop from highest point.
-
-        Returns the current stop-loss level.
-        """
-        trail_from = max(highest_since_entry, current_price)
-        return trail_from * (1 - trail_pct)
-
-    def ma_stop(
-        self,
-        entry_price: float,
-        ma_price: float,
-        buffer_pct: float = 0.01,
-        take_profit_pct: float = 0.15,
-    ) -> Tuple[float, float]:
-        """MA-based stop-loss (e.g., MA20 or MA60 for mid-term).
-
-        Stop = MA * (1 - buffer)
-        """
-        stop = ma_price * (1 - buffer_pct)
-        tp = entry_price * (1 + take_profit_pct)
-        return stop, tp
-
-
 class RiskManager:
     """Portfolio-level risk manager with position tracking.
 

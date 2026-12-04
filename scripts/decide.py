@@ -76,20 +76,6 @@ def print_section(title: str) -> None:
     print("=" * 60)
 
 
-def print_decision(action: int, confidence: float, probabilities: dict) -> None:
-    """Print trading decision."""
-    action_map = {1: "BUY", 0: "HOLD", -1: "SELL"}
-    action_str = action_map.get(action, "UNKNOWN")
-
-    print_section(" TRADING DECISION")
-    print(f"\n  Action   : {action_str}")
-    print(f"  Confidence: {confidence:.2%}")
-    print("\n  Probabilities:")
-    print(f"    - Buy : {probabilities.get('buy_probability', 0):.2%}")
-    print(f"    - Hold: {probabilities.get('hold_probability', 0):.2%}")
-    print(f"    - Sell: {probabilities.get('sell_probability', 0):.2%}")
-
-
 def print_backtest_comparison(results_df: pd.DataFrame) -> None:
     """Print backtest comparison."""
     print_section(" BACKTEST RESULTS (vs BUY & HOLD)")

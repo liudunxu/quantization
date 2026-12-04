@@ -2,7 +2,7 @@
 
 import gc
 import logging
-from typing import Any, Dict, Optional
+from typing import Optional
 
 import pandas as pd
 
@@ -167,8 +167,7 @@ class FeatureCombinator:
 
         # NOTE: fundamental features are a TODAY snapshot (PE/ROE/growth...).
         # Broadcasting them onto historical rows is look-ahead bias, so they
-        # are excluded from the training frame. get_latest_features() still
-        # exposes them for display/live use.
+        # are excluded from the training frame.
 
         # Add sector and industry if available
         if "industry" in features and not features["industry"].empty:
@@ -271,30 +270,6 @@ class FeatureCombinator:
         combined.columns = final_columns
 
         return combined
-
-    def get_latest_features(
-        self, stock_code: str, force_refresh: bool = False
-    ) -> Optional[Dict[str, Any]]:
-        """Get latest features for a stock as a dictionary."""
-        df = self.get_combined_features(
-            stock_code, days=120, force_refresh=force_refresh
-        )
-        if df.empty:
-            return None
-
-        latest = df.iloc[-1].to_dict()
-
-        # Get latest fundamental separately
-        fund_df = self.extractors["fundamental"].get_or_extract(
-            stock_code, force_refresh=force_refresh
-        )
-        if not fund_df.empty:
-            for col in fund_df.columns:
-                if col not in ["stock_code", "date"]:
-                    latest[col] = fund_df[col].iloc[0]
-
-        return latest
-
 
 # Global instance
 _combinator: Optional[FeatureCombinator] = None

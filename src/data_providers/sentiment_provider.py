@@ -500,10 +500,3 @@ class SentimentProvider(BaseDataProvider):
         # Return empty DataFrame on failure
         logger.error(f"[{self.name}] All attempts failed for {stock_code}")
         return pd.DataFrame()
-
-
-# Convenience function
-def fetch_stock_sentiment(stock_code: str, days: int = 30) -> pd.DataFrame:
-    """Fetch sentiment data for a stock."""
-    provider = SentimentProvider()
-    return provider.fetch(stock_code, days)

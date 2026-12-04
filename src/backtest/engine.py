@@ -124,26 +124,6 @@ def _bear_market_mask(df: pd.DataFrame, threshold: float) -> np.ndarray:
     return (recent < threshold).fillna(False).to_numpy()
 
 
-def _apply_regime_filter(
-    signals: pd.Series,
-    preds: list,
-    bear: np.ndarray,
-    min_confidence: float,
-    require_bull: bool,
-    start: int,
-) -> None:
-    """Write confidence/regime-filtered ML predictions into signals in place."""
-    for i in range(start, len(signals)):
-        pred, confidence = preds[i]
-        if confidence < min_confidence:
-            continue
-        if bear[i] and require_bull:
-            if pred == -1 or (pred == 1 and confidence >= BEAR_BUY_CONFIDENCE):
-                signals.iloc[i] = pred
-        else:
-            signals.iloc[i] = pred
-
-
 class MLStrategy(Strategy):
     """Machine learning based strategy with market regime filter."""
 

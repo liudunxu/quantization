@@ -93,7 +93,6 @@ features/
 ├── market.py            # 市场指标（指数表现、相关性等）
 ├── industry.py          # 行业指标
 ├── sentiment.py         # 情绪指标
-├── enhanced_sentiment.py # 增强情绪分析
 ├── money_flow.py        # 资金流向（A股）
 ├── southbound_flow.py   # 南向资金流（港股）
 ├── us_market_sentiment.py # 美股市场情绪
@@ -170,16 +169,7 @@ pipelines/
 └── model_pipeline.py  # 模型训练/预测流水线
 ```
 
-### 3.6 optimization - 优化层
-
-参数优化场景定义。
-
-```
-optimization/
-└── scenarios.py       # 预测场景参数配置
-```
-
-### 3.7 predictors - 预测信号层
+### 3.6 predictors - 预测信号层
 
 综合多信号源生成交易信号。
 
@@ -189,17 +179,16 @@ predictors/
 └── technical_signals.py   # 技术信号生成
 ```
 
-### 3.8 display - 展示层
+### 3.7 display - 展示层
 
 负责结果格式化和输出。
 
 ```
 display/
-├── formatters.py           # 输出格式化
 └── prediction_formatter.py  # 预测输出格式化
 ```
 
-### 3.9 utils - 工具层
+### 3.8 utils - 工具层
 
 提供缓存、配置、参数管理等基础设施。
 
@@ -210,7 +199,6 @@ utils/
 ├── stock_info.py       # 股票信息解析
 ├── strategy_params.py  # 策略参数管理
 ├── important_dates.py  # 重要日期管理
-└── perf_monitor.py    # 性能监控
 ```
 
 ## 4. 数据流
@@ -424,7 +412,6 @@ python scripts/predict.py --serve --host 0.0.0.0 --port $PORT
 
 1. 在 `src/features/` 中创建或修改提取器
 2. 在 `combinator.py` 中注册
-3. 更新 `display/formatters.py` 中的描述
 
 ### 9.3 添加新的策略
 
@@ -444,8 +431,6 @@ python scripts/predict.py --serve --host 0.0.0.0 --port $PORT
 quantization/
 ├── pyproject.toml              # 项目配置和依赖管理 (uv)
 ├── requirements.txt            # pip 依赖文件
-├── railway.json                # Railway 部署配置
-├── runtime.txt                 # Python 版本
 ├── configs/
 │   └── config.yaml             # 全局配置
 ├── cache/
@@ -464,10 +449,7 @@ quantization/
 │   ├── pipelines/              # 核心流水线
 │   │   ├── data_pipeline.py    # 数据获取流水线
 │   │   └── model_pipeline.py   # 模型训练/预测流水线
-│   ├── optimization/           # 优化模块
-│   │   └── scenarios.py        # 场景定义
 │   ├── display/                # 显示模块
-│   │   ├── formatters.py       # 输出格式化
 │   │   └── prediction_formatter.py # 预测输出格式化
 │   ├── features/               # 特征工程
 │   │   ├── technical.py        # 技术指标
@@ -475,7 +457,6 @@ quantization/
 │   │   ├── market.py           # 市场/大盘数据
 │   │   ├── industry.py         # 行业数据
 │   │   ├── sentiment.py        # 情绪分析
-│   │   ├── enhanced_sentiment.py # 增强情绪分析
 │   │   ├── money_flow.py       # 资金流向
 │   │   ├── southbound_flow.py  # 南向资金流
 │   │   ├── us_market_sentiment.py # 美股情绪
@@ -512,7 +493,6 @@ quantization/
 │       ├── stock_info.py       # 股票信息
 │       ├── strategy_params.py # 策略参数管理
 │       ├── important_dates.py  # 重要日期管理
-│       └── perf_monitor.py    # 性能监控
 ├── stocks.txt                  # 股票列表
 ├── strategy/                   # 策略参考文档
 │   └── references/
