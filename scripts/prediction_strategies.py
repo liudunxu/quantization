@@ -17,8 +17,8 @@ Usage:
 
 import argparse
 import json
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from dataclasses import dataclass
+from typing import Dict, List
 
 
 @dataclass
@@ -331,22 +331,21 @@ SPECIAL_STRATEGIES = {
 # 股票到策略的映射 (基于回测优化)
 # ============================================================
 
+# NOTE: keys must exist in INDUSTRY_STRATEGIES / SPECIAL_STRATEGIES.
+# Entries pointing at nonexistent strategies (electronics, software,
+# ecommerce, utility, semiconductor_equipment) were removed — they silently
+# fell through to the market strategy anyway.
 STOCK_INDUSTRY_MAP = {
     # A股 - 半导体
-    "600111.SH": "semiconductor", "603986.SH": "semiconductor",
+    "603986.SH": "semiconductor",
     "002156.SZ": "semiconductor",
-    # A股 - 电子
-    "601138.SH": "electronics", "002475.SZ": "electronics",
     # A股 - 银行
     "600036.SH": "bank", "601288.SH": "bank",
     # A股 - 消费
     "000333.SZ": "consumer", "600887.SH": "consumer",
-    # A股 - 电力/能源
-    "600900.SH": "utility",
-    # A股 - 有色金属
+    # A股 - 有色金属 (600111 是北方稀土，不是半导体)
+    "600111.SH": "metals",
     "600362.SH": "metals", "000807.SZ": "metals", "601020.SH": "metals",
-    # A股 - 电气设备
-    "603191.SH": "electronics",
     # 港股 - 互联网 (高波动)
     "0700.HK": "high_vol_tech",  # 腾讯: 高波动科技股
     "9988.HK": "high_vol_tech",  # 阿里: 高波动科技股
@@ -354,23 +353,22 @@ STOCK_INDUSTRY_MAP = {
     "1024.HK": "mid_vol_internet",  # 快手: 中等波动，高置信度效果好
     "1810.HK": "mid_vol_internet",  # 小米: 中等波动
     "3690.HK": "mid_vol_internet",  # 美团: 中等波动
-    "9626.HK": "mid_vol_internet",  # 贝壳: 中等波动
+    "9626.HK": "mid_vol_internet",  # 哔哩哔哩: 中等波动
     "1357.HK": "mid_vol_internet",  # 美图: 中等波动
     # 港股 - 半导体
     "0981.HK": "semiconductor", "1347.HK": "semiconductor",
-    # 港股 - 汽车
-    "9880.HK": "auto", "9868.HK": "auto",
+    # 港股 - 汽车 (9868=小鹏; 9880=优必选是机器人，不是汽车)
+    "9868.HK": "auto", "9863.HK": "auto",
     # 港股 - 消费
     "2020.HK": "consumer", "2097.HK": "consumer",
     # 港股 - 旅游
     "9961.HK": "consumer",
-    # 美股 - 科技
-    "AAPL": "electronics", "MSFT": "software", "GOOGL": "internet",
-    "AMZN": "ecommerce", "META": "internet", "TSLA": "auto",
+    # 美股 - 科技/互联网
+    "GOOGL": "internet", "META": "internet", "TSLA": "auto",
     # 美股 - 半导体
     "NVDA": "semiconductor", "AMD": "semiconductor", "INTC": "semiconductor",
     "QCOM": "semiconductor", "AVGO": "semiconductor", "MU": "semiconductor",
-    "ASML": "semiconductor_equipment", "TSM": "semiconductor",
+    "TSM": "semiconductor",
     # 美股 - 中概股
     "PDD": "china_adr", "BABA": "china_adr", "JD": "china_adr", "BIDU": "china_adr",
 }
@@ -402,32 +400,47 @@ INDEX_CODES = {
 }
 
 
+def normalize_stock_code(stock_code: str) -> str:
+    """Canonical code: uppercase; HK numeric part zero-padded to 4 digits
+    (00700.HK / 700.HK / 0700.hk -> 0700.HK) so lookups and Yahoo symbols
+    agree across scripts and stocks.txt."""
+    code = stock_code.strip().upper()
+    if code.endswith(".HK"):
+        num, _, suffix = code.partition(".")
+        if num.isdigit():
+            num = (num.lstrip("0") or "0").zfill(4)
+            return f"{num}.{suffix}"
+    return code
+
+
 def get_strategy_for_stock(stock_code: str) -> PredictionStrategy:
     """获取股票的最佳预测策略.
-    
+
     优先级: 特殊股票映射 > 行业 > 市场 > 默认
-    
+
     基于回测优化的策略分配。
     """
+    stock_code = normalize_stock_code(stock_code)
+
     # 1. 检查特殊股票映射 (最高优先级)
     if stock_code in STOCK_STRATEGY_MAP:
         strategy_key = STOCK_STRATEGY_MAP[stock_code]
         if strategy_key in SPECIAL_STRATEGIES:
             return SPECIAL_STRATEGIES[strategy_key]
-    
+
     # 2. 检查是否是指数
     if stock_code in INDEX_CODES:
         return SPECIAL_STRATEGIES["index"]
-    
+
     # 3. 检查是否是中概股
     if stock_code in ["PDD", "BABA", "JD", "BIDU"]:
         return SPECIAL_STRATEGIES["china_adr"]
-    
+
     # 4. 获取行业策略
     industry = STOCK_INDUSTRY_MAP.get(stock_code)
     if industry and industry in INDUSTRY_STRATEGIES:
         return INDUSTRY_STRATEGIES[industry]
-    
+
     # 5. 获取市场策略
     if stock_code.endswith(".SH") or stock_code.endswith(".SZ"):
         return MARKET_STRATEGIES["cn"]
@@ -444,7 +457,7 @@ def get_all_strategies() -> Dict[str, List[Dict]]:
         "industry_strategies": {},
         "special_strategies": {},
     }
-    
+
     for name, strategy in MARKET_STRATEGIES.items():
         result["market_strategies"][name] = {
             "name": strategy.name,
@@ -452,7 +465,7 @@ def get_all_strategies() -> Dict[str, List[Dict]]:
             "threshold": strategy.threshold,
             "confidence_threshold": strategy.confidence_threshold,
         }
-    
+
     for name, strategy in INDUSTRY_STRATEGIES.items():
         result["industry_strategies"][name] = {
             "name": strategy.name,
@@ -460,13 +473,13 @@ def get_all_strategies() -> Dict[str, List[Dict]]:
             "threshold": strategy.threshold,
             "momentum_weight": strategy.momentum_weight,
         }
-    
+
     for name, strategy in SPECIAL_STRATEGIES.items():
         result["special_strategies"][name] = {
             "name": strategy.name,
             "description": strategy.description,
         }
-    
+
     return result
 
 
@@ -502,45 +515,45 @@ def main():
     parser.add_argument("--market", choices=["cn", "hk", "us"], help="获取市场策略")
     parser.add_argument("--industry", type=str, help="获取行业策略")
     args = parser.parse_args()
-    
+
     if args.list:
         print("\n" + "=" * 60)
         print("  差异化预测策略配置")
         print("=" * 60)
-        
+
         strategies = get_all_strategies()
-        
+
         print("\n  市场策略:")
         for name, info in strategies["market_strategies"].items():
             print(f"    {name}: {info['name']}")
             print(f"      阈值: {info['threshold']}, 置信度: {info['confidence_threshold']}")
-        
+
         print("\n  行业策略:")
         for name, info in strategies["industry_strategies"].items():
             print(f"    {name}: {info['name']}")
             print(f"      阈值: {info['threshold']}, 动量权重: {info['momentum_weight']}")
-        
+
         print("\n  特殊策略:")
         for name, info in strategies["special_strategies"].items():
             print(f"    {name}: {info['name']}")
-        
+
         return
-    
+
     if args.stock:
         strategy = get_strategy_for_stock(args.stock)
         print(f"\n  股票: {args.stock}")
         print(f"  策略: {strategy.name}")
         print(f"  描述: {strategy.description}")
-        print(f"\n  参数:")
+        print("\n  参数:")
         print(f"    阈值: {strategy.threshold}")
         print(f"    置信度阈值: {strategy.confidence_threshold}")
         print(f"    ML权重: {strategy.ml_weight}")
         print(f"    技术权重: {strategy.technical_weight}")
         print(f"    动量权重: {strategy.momentum_weight}")
         print(f"    趋势权重: {strategy.trend_weight}")
-        
+
         if args.apply:
-            print(f"\n  应用策略进行预测...")
+            print("\n  应用策略进行预测...")
             # 这里可以调用predict.py
             import subprocess
             cmd = [
@@ -555,30 +568,30 @@ def main():
                 cmd.append("--exclude-dates")
             subprocess.run(cmd)
         return
-    
+
     if args.market:
         strategy = MARKET_STRATEGIES.get(args.market)
         if strategy:
             print(f"\n  市场: {args.market}")
             print(f"  策略: {strategy.name}")
             print(f"  描述: {strategy.description}")
-            print(f"\n  配置:")
+            print("\n  配置:")
             print(json.dumps(strategy_to_dict(strategy), indent=2, ensure_ascii=False))
         return
-    
+
     if args.industry:
         strategy = INDUSTRY_STRATEGIES.get(args.industry)
         if strategy:
             print(f"\n  行业: {args.industry}")
             print(f"  策略: {strategy.name}")
             print(f"  描述: {strategy.description}")
-            print(f"\n  配置:")
+            print("\n  配置:")
             print(json.dumps(strategy_to_dict(strategy), indent=2, ensure_ascii=False))
         else:
             print(f"  未找到行业 '{args.industry}' 的策略")
             print(f"  可用行业: {', '.join(INDUSTRY_STRATEGIES.keys())}")
         return
-    
+
     # 默认显示帮助
     parser.print_help()
 

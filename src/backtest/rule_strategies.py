@@ -110,8 +110,9 @@ class BullTrendStrategy(Strategy):
             # Check if in uptrend
             in_uptrend = current_ma5 >= current_ma10 >= current_ma20
 
-            # Check if price is near MA5 (within 5%)
-            near_ma5 = (current_price - current_ma5) / current_ma5 <= 0.05
+            # Check if price is near MA5 (within 5%, either side).
+            # Without abs(), any depth BELOW MA5 passed as "near".
+            near_ma5 = abs(current_price - current_ma5) / current_ma5 <= 0.05
 
             # Check if price is below MA20 (trend broken)
             broken_trend = current_price < current_ma20
@@ -317,15 +318,14 @@ class BoxOscillationStrategy(Strategy):
             distance_to_bottom = (current_price - box_bottom) / box_bottom
             distance_to_top = (box_top - current_price) / box_top
 
-            # Buy near bottom
-            if distance_to_bottom < self.support_margin:
-                signals.iloc[i] = 1
-
-            # Sell near top or broken below
-            elif distance_to_top < self.resistance_margin:
-                signals.iloc[i] = -1
-            elif current_price < box_bottom:
+            # Breakdown check FIRST: below the box, distance_to_bottom is
+            # negative and used to pass the "near bottom" buy test.
+            if current_price < box_bottom:
                 signals.iloc[i] = -1  # Broken below box
+            elif distance_to_bottom < self.support_margin:
+                signals.iloc[i] = 1  # Buy near bottom
+            elif distance_to_top < self.resistance_margin:
+                signals.iloc[i] = -1  # Sell near top
 
         return signals
 
@@ -390,14 +390,17 @@ class EmotionCycleStrategy(Strategy):
             vol_ma = volume_ma.iloc[i]
             vol_ma5_val = volume_ma5.iloc[i]
             current_rsi = rsi.iloc[i]
-            close.iloc[i]
             current_position = price_position.iloc[i]
 
-            # Volume shrinking
-            current_volume < vol_ma * self.volume_shrink
+            # Volume shrinking (was a bare expression, never applied)
+            is_shrinking = current_volume < vol_ma * self.volume_shrink
 
-            # Buy signals: cold sentiment + oversold
-            if current_rsi < self.rsi_oversold and current_position < 0.3:
+            # Buy signals: cold sentiment + oversold + shrinking volume
+            if (
+                current_rsi < self.rsi_oversold
+                and current_position < 0.3
+                and is_shrinking
+            ):
                 signals.iloc[i] = 1  # Buy - fear bottom
 
             # Sell signals: hot sentiment + overbought

@@ -18,10 +18,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from src.backtest import (
     BacktestEngine,
     BacktestResult,
-    HybridStrategy,
-    MLStrategy,
-    RollingHybridStrategy,
-    RollingMLStrategy,
+    BuyAndHoldStrategy,
     get_market_strategies,
 )
 from src.features import get_feature_combinator
@@ -228,6 +225,7 @@ def main():
             start_date=start_date,
             end_date=end_date,
             auto_detect=True,
+            threshold_std=args.exclude_threshold,
         )
 
         if excluded_dates:
@@ -255,9 +253,18 @@ def main():
         else:
             print("  No extreme volatility dates detected")
 
-    # Split data
+    # Get training params from config
+    model_config = config.get_section("model")
+    training_config = model_config.get("training", {})
+    forward_days = training_config.get("forward_days", 5)
+    threshold = training_config.get("threshold", 0.01)
+    min_samples = model_config.get("strategy", {}).get("min_samples", 20)
+
+    # Split data. Purge forward_days rows between train and backtest:
+    # labels look forward_days ahead, so boundary rows would peek into
+    # the test window.
     backtest_df = features_df.iloc[-args.backtest_days :].copy()
-    train_df = features_df.iloc[: -args.backtest_days]
+    train_df = features_df.iloc[: -(args.backtest_days + forward_days)]
 
     print(f"  Backtest samples: {len(backtest_df)}")
 
@@ -268,16 +275,6 @@ def main():
     # Train ML model
     print("\n  Training ML model...")
     model = StockTradingModel()
-
-    # Get aggressive training params from config
-    model_config = config.get_section("model")
-    training_config = model_config.get("training", {})
-    forward_days = training_config.get("forward_days", 5)
-    threshold = training_config.get("threshold", 0.01)
-    min_samples = model_config.get("strategy", {}).get("min_samples", 20)
-    model_config.get("strategy", {}).get(
-        "confidence_threshold", 0.25
-    )
 
     # Composite label parameters
     use_composite_labels = training_config.get("use_composite_labels", True)
@@ -307,14 +304,6 @@ def main():
     print(" BACKTEST RESULTS")
     print("=" * 60)
 
-    engine = BacktestEngine(
-        initial_cash=args.initial_cash,
-        commission=config.get("backtest.commission", 0.001),
-        slippage=config.get("backtest.slippage", 0.001),
-        stop_loss=0.05,  # 5% stop loss
-        take_profit=0.15,  # 15% take profit
-    )
-
     # Map stock_info.market to market key
     if stock_info:
         market_map = {
@@ -328,6 +317,19 @@ def main():
     else:
         market_key = "default"
 
+    engine = BacktestEngine(
+        initial_cash=args.initial_cash,
+        commission=config.get("backtest.commission", 0.001),
+        slippage=config.get("backtest.slippage", 0.001),
+        max_drawdown_threshold=config.get("backtest.max_drawdown_threshold", 0.20),
+        lot_size=1 if market_key == "us" else 100,
+        t_plus_one=(market_key == "a_share"),
+        sell_tax=config.get("backtest.sell_tax_a_share", 0.0005)
+        if market_key == "a_share" else 0.0,
+        stop_loss=0.05,  # 5% stop loss
+        take_profit=0.15,  # 15% take profit
+    )
+
     strategies = get_market_strategies(
         model=model,
         market=market_key,
@@ -337,11 +339,9 @@ def main():
 
     results = []
     for strategy in strategies:
-        # For ML-based strategies, use full history to generate signals
-        if isinstance(
-            strategy,
-            (MLStrategy, HybridStrategy, RollingMLStrategy, RollingHybridStrategy),
-        ):
+        # Full history for indicator warm-up (all strategies, not just ML);
+        # BuyAndHold buys at the start of the backtest window itself.
+        if not isinstance(strategy, BuyAndHoldStrategy):
             signals = strategy.generate_signals(features_df)
             signals = signals.iloc[-len(backtest_df) :]
             result = engine.run(backtest_df, strategy, precomputed_signals=signals)

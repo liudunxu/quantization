@@ -19,6 +19,7 @@ Usage:
 import argparse
 import logging
 import sys
+from datetime import date
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -47,6 +48,9 @@ def resolve_market(code: str) -> str:
         return "unknown"
 
 
+CCY_SYMBOL = {"CNY": "¥", "HKD": "HK$", "USD": "$", "UNKNOWN": "?"}
+
+
 def cmd_status(rm: RiskManager, total_capital: float):
     """Show portfolio status overview."""
     summary = rm.portfolio_summary(total_capital)
@@ -56,11 +60,22 @@ def cmd_status(rm: RiskManager, total_capital: float):
     print("=" * 70)
     print(f"  PORTFOLIO STATUS - {summary['date']}")
     print("=" * 70)
-    print(f"  Total Capital:    ¥{summary['total_capital']:>12,.2f}")
-    print(f"  Invested:         ¥{summary['total_invested']:>12,.2f}")
-    print(f"  Market Value:     ¥{summary['total_market_value']:>12,.2f}")
-    print(f"  P&L:              ¥{summary['total_pnl']:>12,.2f}  ({summary['total_pnl_pct']})")
-    print(f"  Cash Available:   ¥{summary['cash_available']:>12,.2f}")
+    if summary["mixed_currency"]:
+        print("  ⚠️  多币种持仓：金额按币种分开统计，不做汇率折算")
+        for ccy, b in summary["by_currency"].items():
+            sym = CCY_SYMBOL.get(ccy, ccy + " ")
+            print(f"  [{ccy}] Invested: {sym}{b['invested']:,.2f}  "
+                  f"Market Value: {sym}{b['market_value']:,.2f}  "
+                  f"P&L: {sym}{b['pnl']:+,.2f}")
+        print(f"  Cash Available:   ¥{summary['cash_available']:>12,.2f}  (混合币种估算)")
+    else:
+        ccy = summary["currencies"][0] if summary["currencies"] else "CNY"
+        sym = CCY_SYMBOL.get(ccy, "¥")
+        print(f"  Total Capital:    {sym}{summary['total_capital']:>12,.2f}")
+        print(f"  Invested:         {sym}{summary['total_invested']:>12,.2f}")
+        print(f"  Market Value:     {sym}{summary['total_market_value']:>12,.2f}")
+        print(f"  P&L:              {sym}{summary['total_pnl']:>12,.2f}  ({summary['total_pnl_pct']})")
+        print(f"  Cash Available:   {sym}{summary['cash_available']:>12,.2f}")
     print(f"  Positions:        {summary['positions_count']}")
     print()
 
@@ -92,23 +107,28 @@ def cmd_buy(
     stop_loss: float = 0.0,
     take_profit: float = 0.0,
     notes: str = "",
+    total_capital: float = 1_000_000,
 ):
     """Open a new position."""
-    can_open, reason = rm.can_open_position(stock_code, total_capital=1_000_000)
+    can_open, reason = rm.can_open_position(stock_code, total_capital=total_capital)
     if not can_open:
         print(f"  Cannot open position: {reason}")
         return
 
-    pos = rm.open_position(
-        stock_code=stock_code.upper(),
-        entry_price=price,
-        shares=shares,
-        stop_loss=stop_loss,
-        take_profit=take_profit,
-        stock_name=get_stock_name(stock_code),
-        market=resolve_market(stock_code),
-        notes=notes,
-    )
+    try:
+        pos = rm.open_position(
+            stock_code=stock_code.upper(),
+            entry_price=price,
+            shares=shares,
+            stop_loss=stop_loss,
+            take_profit=take_profit,
+            stock_name=get_stock_name(stock_code),
+            market=resolve_market(stock_code),
+            notes=notes,
+        )
+    except ValueError as e:
+        print(f"  Invalid order: {e}")
+        return
     print(f"  Opened: {pos.stock_code} {pos.stock_name} {pos.shares}@{pos.entry_price:.2f}")
     if stop_loss > 0:
         print(f"  Stop-loss: {stop_loss:.2f} ({(stop_loss/price-1)*100:+.1f}%)")
@@ -169,10 +189,14 @@ def cmd_check(rm: RiskManager, prices: Optional[Dict[str, float]] = None):
         return
 
     alerts = []
+    today = date.today().isoformat()
     for code, pos in positions.items():
         current_price = prices.get(code, pos.current_price) if prices else pos.current_price
         if current_price <= 0:
-            current_price = pos.entry_price
+            print(f"  ⚠️  {code}: no price available — cannot check stops. Run 'update' first.")
+            continue
+        if pos.price_updated_at and pos.price_updated_at < today:
+            print(f"  ⚠️  {code}: price is stale (updated {pos.price_updated_at}). Run 'update' first.")
 
         sl_hit = rm.check_stop_loss_hit(code, current_price)
         tp_hit = rm.check_take_profit_hit(code, current_price)
@@ -211,16 +235,18 @@ def cmd_size(
     print(f"  Entry Price: {entry_price:.2f}  Stop-Loss: {stop_loss:.2f}  Capital: {total_capital:,.0f}")
     print()
 
-    risk_shares, risk_value = sizer.size_by_risk(total_capital, entry_price, stop_loss)
-    print(f"  Risk-based sizing:       {risk_shares:>6} shares  (¥{risk_value:>12,.2f})")
+    methods = {
+        "risk": ("Risk-based sizing", sizer.size_by_risk(total_capital, entry_price, stop_loss)),
+        "pct": ("Portfolio % sizing (20%)", sizer.size_by_portfolio_pct(total_capital, price=entry_price)),
+        "atr": ("ATR-based sizing", sizer.size_by_atr(total_capital, entry_price, atr=entry_price * 0.02)),
+    }
+    label, (m_shares, m_value) = methods[method]
+    print(f"  {label + ':':<26} {m_shares:>6} shares  (¥{m_value:>12,.2f})")
 
-    pct_shares, pct_value = sizer.size_by_portfolio_pct(total_capital, price=entry_price)
-    print(f"  Portfolio % sizing (20%): {pct_shares:>6} shares  (¥{pct_value:>12,.2f})")
-
-    atr_shares, atr_value = sizer.size_by_atr(
-        total_capital, entry_price, atr=entry_price * 0.02,
-    )
-    print(f"  ATR-based sizing:        {atr_shares:>6} shares  (¥{atr_value:>12,.2f})")
+    if shares:
+        cost = shares * entry_price
+        risk = (entry_price - stop_loss) * shares
+        print(f"  Requested {shares} shares: cost ¥{cost:,.2f} ({cost/total_capital:.1%} of capital), risk ¥{risk:,.2f} ({risk/total_capital:.1%})")
 
     sl, tp_fixed = stop_calc.fixed_pct_stop(entry_price)
     sl_atr, tp_atr = stop_calc.atr_stop(entry_price, atr=entry_price * 0.02)
@@ -243,12 +269,21 @@ def cmd_summary(rm: RiskManager, total_capital: float):
     print(f"  Total Trades:      {stats.get('total_trades', 0)}")
     print(f"  Total Bought:      ¥{stats.get('total_bought', 0):>12,.2f}")
     print(f"  Total Sold:        ¥{stats.get('total_sold', 0):>12,.2f}")
-    print(f"  Net P&L:           ¥{stats.get('net_pnl', 0):>+12,.2f}")
+    by_ccy = stats.get("net_pnl_by_currency", {})
+    if len(by_ccy) > 1:
+        print("  Realized P&L (分币种，不折算):")
+        for ccy, pnl in by_ccy.items():
+            sym = CCY_SYMBOL.get(ccy, ccy + " ")
+            print(f"    [{ccy}] {sym}{pnl:+,.2f}")
+    else:
+        print(f"  Net P&L:           ¥{stats.get('net_pnl', 0):>+12,.2f}")
     print()
     print(f"  Open Positions:    {portfolio['positions_count']}")
     print(f"  Market Value:      ¥{portfolio['total_market_value']:>12,.2f}")
     print(f"  Unrealized P&L:   ¥{portfolio['total_pnl']:>+12,.2f} ({portfolio['total_pnl_pct']})")
     print(f"  Cash Available:    ¥{portfolio['cash_available']:>12,.2f}")
+    if portfolio["mixed_currency"]:
+        print("  ⚠️  多币种持仓：合计金额为混合币种估算")
     print()
 
 
@@ -298,16 +333,22 @@ def parse_args():
   portfolio.py size 0700.HK - 50 1000000   # 建议仓位
         """,
     )
+    # Shared options must be accepted AFTER the subcommand too
+    # (documented usage: portfolio.py status --capital 500000).
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--capital", type=float, default=1_000_000, help="总资金 (默认: 1,000,000)")
+    common.add_argument("--db", type=str, default="cache/portfolio.db", help="数据库路径")
+
     sub = parser.add_subparsers(dest="command", help="Commands")
 
-    sub.add_parser("status", help="查看持仓总览")
-    sub.add_parser("list", help="列出所有持仓")
-    sub.add_parser("trades", help="查看交易历史")
-    sub.add_parser("update", help="更新所有持仓当前价格")
-    sub.add_parser("check", help="检查止损止盈触发")
-    sub.add_parser("summary", help="P&L 汇总")
+    sub.add_parser("status", help="查看持仓总览", parents=[common])
+    sub.add_parser("list", help="列出所有持仓", parents=[common])
+    sub.add_parser("trades", help="查看交易历史", parents=[common])
+    sub.add_parser("update", help="更新所有持仓当前价格", parents=[common])
+    sub.add_parser("check", help="检查止损止盈触发", parents=[common])
+    sub.add_parser("summary", help="P&L 汇总", parents=[common])
 
-    buy_p = sub.add_parser("buy", help="买入开仓")
+    buy_p = sub.add_parser("buy", help="买入开仓", parents=[common])
     buy_p.add_argument("stock_code", type=str, help="股票代码")
     buy_p.add_argument("shares", type=int, help="股数")
     buy_p.add_argument("price", type=float, help="买入价格")
@@ -339,7 +380,10 @@ def main():
     rm = RiskManager(db_path=args.db)
 
     if args.command == "buy":
-        cmd_buy(rm, args.stock_code, args.shares, args.price, args.sl, args.tp, args.notes)
+        cmd_buy(
+            rm, args.stock_code, args.shares, args.price, args.sl, args.tp,
+            args.notes, total_capital=args.capital,
+        )
 
     elif args.command == "sell":
         cmd_sell(rm, args.stock_code, args.price, args.reason)

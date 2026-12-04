@@ -1,7 +1,8 @@
 """Stock data fetcher with multi-provider fallback."""
 
 import logging
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import List, Optional
 
 import pandas as pd
@@ -47,15 +48,22 @@ def fetch_realtime_price(stock_code: str) -> Optional[float]:
         ticker = yf.Ticker(stock_code)
         info = ticker.info
 
-        # Try different price fields
+        # Try different price fields. previousClose is NOT a realtime price;
+        # it is only a last resort and must be flagged as stale.
         price_fields = ["currentPrice", "regularMarketPrice", "previousClose"]
         for field in price_fields:
             if field in info and info[field] is not None:
                 price = float(info[field])
                 if price > 0:
-                    logger.info(
-                        f"[Realtime] Got price {price} for {stock_code} from {field}"
-                    )
+                    if field == "previousClose":
+                        logger.warning(
+                            f"[Realtime] Only previousClose available for {stock_code}: "
+                            f"{price} is yesterday's close, not a live price"
+                        )
+                    else:
+                        logger.info(
+                            f"[Realtime] Got price {price} for {stock_code} from {field}"
+                        )
                     return price
 
         # Fallback: try fast_info
@@ -150,7 +158,14 @@ class StockDataFetcher:
         if providers:
             provider_order = providers
         else:
-            provider_order = MARKET_PROVIDER_ORDER.get(market, ["yfinance"])
+            from ..utils.config import get_config
+
+            configured = (
+                get_config().get_section("data_providers").get("priority", {})
+            )
+            provider_order = configured.get(market) or MARKET_PROVIDER_ORDER.get(
+                market, ["yfinance"]
+            )
 
         logger.info(
             f"[StockDataFetcher] Market: {market}, Provider order: {provider_order}"
@@ -175,7 +190,13 @@ class StockDataFetcher:
                 logger.warning(
                     f"[StockDataFetcher] {provider.name} timed out after 10s for {stock_code}"
                 )
-                executor.shutdown(wait=False)
+                continue
+            except Exception as e:
+                # Any provider error must fall through to the next provider,
+                # not kill the whole fallback chain.
+                logger.warning(
+                    f"[StockDataFetcher] {provider.name} failed for {stock_code}: {e}"
+                )
                 continue
             finally:
                 executor.shutdown(wait=False)

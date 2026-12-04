@@ -26,9 +26,8 @@ import json
 import logging
 import sys
 import warnings
-from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 import numpy as np
 import pandas as pd
@@ -44,12 +43,9 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-from src.features import get_feature_combinator
-from src.models import MultiModelEnsemble, StockTradingModel
+from src.models import StockTradingModel
 from src.pipelines import DataPipeline
-from src.predictors import EnsemblePredictor
 from src.utils import StockInfoResolver, get_cache, get_config
-
 
 # ============================================================
 # 股票列表定义 (与 predict.py 保持一致)
@@ -64,7 +60,7 @@ STOCK_LISTS = {
             "399001.SZ": "深证成指",
             "399006.SZ": "创业板指",
             # 科技
-            "600111.SH": "北方华创",
+            "600111.SH": "北方稀土",
             "603986.SH": "兆易创新",
             "601138.SH": "工业富联",
             "002475.SZ": "立讯精密",
@@ -95,13 +91,14 @@ STOCK_LISTS = {
             "1810.HK": "小米集团",
             "3690.HK": "美团",
             "1024.HK": "快手",
-            "9626.HK": "贝壳-W",
+            "9626.HK": "哔哩哔哩",
             # 半导体
             "0981.HK": "中芯国际",
             "1347.HK": "华虹半导体",
             # 汽车
-            "9880.HK": "小鹏汽车",
-            "9868.HK": "零跑汽车",
+            "9880.HK": "优必选",
+            "9868.HK": "小鹏汽车",
+            "9863.HK": "零跑汽车",
             # 消费
             "2020.HK": "安踏体育",
             "2097.HK": "蜜雪集团",
@@ -184,10 +181,10 @@ def parse_args():
         "--eval-days", type=int, default=60, help="评估天数 (默认: 60)"
     )
     parser.add_argument(
-        "--forward-days", type=int, default=1, help="预测天数 (默认: 1)"
+        "--forward-days", type=int, default=None, help="预测天数 (默认读 config model.training)"
     )
     parser.add_argument(
-        "--threshold", type=float, default=0.008, help="涨跌阈值 (默认: 0.008)"
+        "--threshold", type=float, default=None, help="涨跌阈值 (默认读 config model.training)"
     )
     parser.add_argument(
         "--step", type=int, default=5, help="滑动窗口步长 (默认: 5天)"
@@ -207,18 +204,21 @@ def parse_args():
 def get_stock_list(market: str, stock: str = None) -> Dict[str, str]:
     """获取要回测的股票列表."""
     if stock:
+        from src.utils.stock_info import STOCK_NAMES
+
         try:
-            info = StockInfoResolver.resolve(stock)
-            return {stock: info.name if info.name else stock}
+            # StockInfo has no .name field; resolve() only validates the code
+            StockInfoResolver.resolve(stock)
         except ValueError:
-            return {stock: stock}
+            pass
+        return {stock: STOCK_NAMES.get(stock.upper(), stock)}
 
     if market == "all":
         all_stocks = {}
         for m in STOCK_LISTS.values():
             all_stocks.update(m["stocks"])
         return all_stocks
-    
+
     return STOCK_LISTS.get(market, {}).get("stocks", {})
 
 
@@ -233,46 +233,46 @@ def backtest_single_stock(
     verbose: bool = False,
 ) -> Optional[Dict]:
     """对单只股票进行历史预测回测.
-    
+
     使用滑动窗口方式模拟真实预测场景。
     """
     try:
         config = get_config()
         cache = get_cache(config.get("data.cache_dir", "cache"))
         pipeline = DataPipeline(cache, config)
-        
+
         # 获取数据 (训练天数 + 评估天数 + 一些缓冲)
         total_days = train_days + eval_days + 30
         df = pipeline.fetch_features(stock_code, total_days)
-        
+
         if df.empty or len(df) < train_days + 20:
             if verbose:
                 print(f"  [SKIP] {stock_code} ({stock_name}): 数据不足")
             return None
-        
+
         predictions = []
         actuals = []
         dates = []
-        
+
         # 滑动窗口回测
         total_len = len(df)
         start_idx = train_days
         end_idx = total_len - forward_days
-        
+
         for i in range(start_idx, end_idx, step):
-            # 训练数据
-            train_df = df.iloc[max(0, i - train_days):i]
-            
+            # 训练数据（purge：尾部 forward_days 行的标签会看到 i 之后的价格）
+            train_df = df.iloc[max(0, i - train_days):i - forward_days]
+
             if len(train_df) < 50:
                 continue
-            
+
             # 当前日期和实际未来收益
             current_date = df.iloc[i].get("date", i)
             current_close = df.iloc[i]["close"]
             future_close = df.iloc[min(i + forward_days, total_len - 1)]["close"]
             actual_return = (future_close - current_close) / current_close
             actual_direction = 1 if actual_return > threshold else (-1 if actual_return < -threshold else 0)
-            
+
             # 训练模型并预测
             try:
                 model = StockTradingModel({
@@ -286,43 +286,43 @@ def backtest_single_stock(
                     forward_days=forward_days,
                     threshold=threshold,
                 )
-                
+
                 pred_action, pred_confidence = model.predict(df.iloc[[i]])
                 pred_proba = model.predict_proba(df.iloc[[i]])
-                
+
                 # 确定预测方向
                 buy_prob = pred_proba.get("buy_probability", 0.33)
                 sell_prob = pred_proba.get("sell_probability", 0.33)
                 hold_prob = pred_proba.get("hold_probability", 0.34)
-                
+
                 if buy_prob > sell_prob and buy_prob > hold_prob:
                     pred_direction = 1
                 elif sell_prob > buy_prob and sell_prob > hold_prob:
                     pred_direction = -1
                 else:
                     pred_direction = 0
-                
+
                 predictions.append(pred_direction)
                 actuals.append(actual_direction)
                 dates.append(current_date)
-                
+
             except Exception as e:
                 if verbose:
                     print(f"  [WARN] {stock_code} at {current_date}: {e}")
                 continue
-        
+
         if len(predictions) < 5:
             return None
-        
+
         # 计算指标
         predictions = np.array(predictions)
         actuals = np.array(actuals)
-        
+
         # 整体准确率
         correct = np.sum(predictions == actuals)
         total = len(predictions)
         accuracy = correct / total if total > 0 else 0
-        
+
         # 方向性准确率 (忽略HOLD，只看涨跌方向是否正确)
         non_hold_mask = (predictions != 0) & (actuals != 0)
         if np.sum(non_hold_mask) > 0:
@@ -330,7 +330,7 @@ def backtest_single_stock(
             direction_accuracy = direction_correct / np.sum(non_hold_mask)
         else:
             direction_accuracy = 0
-        
+
         # 看涨准确率
         up_mask = predictions == 1
         if np.sum(up_mask) > 0:
@@ -338,7 +338,7 @@ def backtest_single_stock(
             up_precision = up_correct / np.sum(up_mask)
         else:
             up_precision = 0
-        
+
         # 看跌准确率
         down_mask = predictions == -1
         if np.sum(down_mask) > 0:
@@ -346,21 +346,21 @@ def backtest_single_stock(
             down_precision = down_correct / np.sum(down_mask)
         else:
             down_precision = 0
-        
+
         # 实际涨跌分布
         up_actual = np.sum(actuals == 1)
         down_actual = np.sum(actuals == -1)
         hold_actual = np.sum(actuals == 0)
-        
+
         # 预测分布
         up_pred = np.sum(predictions == 1)
         down_pred = np.sum(predictions == -1)
         hold_pred = np.sum(predictions == 0)
-        
+
         # 信息系数 (IC) - 预测概率与实际收益的相关性
         # 使用简单的方向预测与实际方向的相关性
         ic = np.corrcoef(predictions, actuals)[0, 1] if len(predictions) > 1 else 0
-        
+
         return {
             "stock_code": stock_code,
             "stock_name": stock_name,
@@ -382,7 +382,7 @@ def backtest_single_stock(
                 "hold": int(hold_actual),
             },
         }
-        
+
     except Exception as e:
         if verbose:
             print(f"  [ERROR] {stock_code} ({stock_name}): {e}")
@@ -393,9 +393,9 @@ def analyze_results(results: List[Dict]) -> Dict:
     """分析回测结果，生成统计报告."""
     if not results:
         return {"error": "No valid results"}
-    
+
     df = pd.DataFrame(results)
-    
+
     # 整体统计
     overall = {
         "total_stocks": len(df),
@@ -407,7 +407,7 @@ def analyze_results(results: List[Dict]) -> Dict:
         "best_accuracy": df["accuracy"].max(),
         "worst_accuracy": df["accuracy"].min(),
     }
-    
+
     # 按市场统计
     market_stats = {}
     for _, row in df.iterrows():
@@ -418,11 +418,11 @@ def analyze_results(results: List[Dict]) -> Dict:
             market = "hk"
         else:
             market = "us"
-        
+
         if market not in market_stats:
             market_stats[market] = []
         market_stats[market].append(row)
-    
+
     market_summary = {}
     for market, rows in market_stats.items():
         mdf = pd.DataFrame(rows)
@@ -433,7 +433,7 @@ def analyze_results(results: List[Dict]) -> Dict:
             "avg_up_precision": mdf["up_precision"].mean(),
             "avg_down_precision": mdf["down_precision"].mean(),
         }
-    
+
     # 按行业统计
     industry_stats = {}
     for _, row in df.iterrows():
@@ -441,7 +441,7 @@ def analyze_results(results: List[Dict]) -> Dict:
         if industry not in industry_stats:
             industry_stats[industry] = []
         industry_stats[industry].append(row)
-    
+
     industry_summary = {}
     for industry, rows in industry_stats.items():
         idf = pd.DataFrame(rows)
@@ -451,11 +451,11 @@ def analyze_results(results: List[Dict]) -> Dict:
                 "avg_accuracy": idf["accuracy"].mean(),
                 "avg_direction_accuracy": idf["direction_accuracy"].mean(),
             }
-    
+
     # 按准确率排名
     top_stocks = df.nlargest(10, "accuracy")[["stock_code", "stock_name", "accuracy", "direction_accuracy"]].to_dict("records")
     bottom_stocks = df.nsmallest(10, "accuracy")[["stock_code", "stock_name", "accuracy", "direction_accuracy"]].to_dict("records")
-    
+
     return {
         "overall": overall,
         "by_market": market_summary,
@@ -471,7 +471,7 @@ def print_report(analysis: Dict, verbose: bool = False):
     print("\n" + "=" * 70)
     print("  预测效果回测报告")
     print("=" * 70)
-    
+
     # 整体统计
     overall = analysis["overall"]
     print(f"\n{'─' * 70}")
@@ -485,7 +485,7 @@ def print_report(analysis: Dict, verbose: bool = False):
     print(f"  平均IC         : {overall['avg_ic']:.4f}")
     print(f"  最高准确率     : {overall['best_accuracy']:.2%}")
     print(f"  最低准确率     : {overall['worst_accuracy']:.2%}")
-    
+
     # 按市场统计
     print(f"\n{'─' * 70}")
     print("  分市场统计")
@@ -498,7 +498,7 @@ def print_report(analysis: Dict, verbose: bool = False):
         print(f"    平均方向准确率 : {stats['avg_direction_accuracy']:.2%}")
         print(f"    看涨精准率     : {stats['avg_up_precision']:.2%}")
         print(f"    看跌精准率     : {stats['avg_down_precision']:.2%}")
-    
+
     # 按行业统计
     print(f"\n{'─' * 70}")
     print("  分行业统计 (>=2只股票)")
@@ -511,7 +511,7 @@ def print_report(analysis: Dict, verbose: bool = False):
     for industry, stats in sorted_industries:
         print(f"  {industry:<12} : 准确率 {stats['avg_accuracy']:.2%}, "
               f"方向准确率 {stats['avg_direction_accuracy']:.2%} ({stats['count']}只)")
-    
+
     # Top/Bottom 股票
     print(f"\n{'─' * 70}")
     print("  准确率最高 Top 5")
@@ -519,14 +519,14 @@ def print_report(analysis: Dict, verbose: bool = False):
     for i, stock in enumerate(analysis["top_stocks"][:5], 1):
         print(f"  {i}. {stock['stock_code']:<12} {stock['stock_name']:<12} "
               f"准确率: {stock['accuracy']:.2%}, 方向: {stock['direction_accuracy']:.2%}")
-    
+
     print(f"\n{'─' * 70}")
     print("  准确率最低 Bottom 5")
     print(f"{'─' * 70}")
     for i, stock in enumerate(analysis["bottom_stocks"][:5], 1):
         print(f"  {i}. {stock['stock_code']:<12} {stock['stock_name']:<12} "
               f"准确率: {stock['accuracy']:.2%}, 方向: {stock['direction_accuracy']:.2%}")
-    
+
     # 详细结果
     if verbose:
         print(f"\n{'─' * 70}")
@@ -535,27 +535,27 @@ def print_report(analysis: Dict, verbose: bool = False):
         for r in analysis["details"]:
             print(f"  {r['stock_code']:<12} {r['stock_name']:<12} "
                   f"准确率: {r['accuracy']:.2%}, 样本: {r['sample_count']}")
-    
+
     print("\n" + "=" * 70)
 
 
 def generate_optimization_suggestions(analysis: Dict) -> Dict[str, Dict]:
     """基于回测结果生成优化建议."""
     suggestions = {}
-    
+
     # 分析各市场的最佳参数
     for market, stats in analysis["by_market"].items():
         avg_acc = stats["avg_accuracy"]
         up_prec = stats["avg_up_precision"]
         down_prec = stats["avg_down_precision"]
-        
+
         market_suggestion = {
             "current_accuracy": avg_acc,
             "threshold_suggestion": 0.008,
             "model_params": {},
             "strategy_notes": [],
         }
-        
+
         # 阈值建议
         if up_prec > down_prec + 0.1:
             market_suggestion["threshold_suggestion"] = 0.006
@@ -563,7 +563,7 @@ def generate_optimization_suggestions(analysis: Dict) -> Dict[str, Dict]:
         elif down_prec > up_prec + 0.1:
             market_suggestion["threshold_suggestion"] = 0.012
             market_suggestion["strategy_notes"].append("看跌精准率较高，建议提高阈值减少误判")
-        
+
         # 模型参数建议
         if avg_acc < 0.55:
             market_suggestion["model_params"] = {
@@ -579,9 +579,9 @@ def generate_optimization_suggestions(analysis: Dict) -> Dict[str, Dict]:
                 "learning_rate": 0.03,
             }
             market_suggestion["strategy_notes"].append("准确率较好，保持当前参数")
-        
+
         suggestions[market] = market_suggestion
-    
+
     # 分析行业特征
     for industry, stats in analysis["by_industry"].items():
         if stats["avg_accuracy"] > 0.65:
@@ -600,14 +600,21 @@ def generate_optimization_suggestions(analysis: Dict) -> Dict[str, Dict]:
                 "accuracy": stats["avg_accuracy"],
                 "note": f"{industry}行业预测效果较差，建议降低权重或采用更保守策略",
             })
-    
+
     return suggestions
 
 
 def main():
     """Main function."""
     args = parse_args()
-    
+
+    # Canonical horizon/threshold from config (same as decide/predict)
+    training_cfg = get_config().get_section("model").get("training", {})
+    if args.forward_days is None:
+        args.forward_days = int(training_cfg.get("forward_days", 5))
+    if args.threshold is None:
+        args.threshold = float(training_cfg.get("threshold", 0.01))
+
     print("=" * 70)
     print("  预测效果回测系统")
     print("=" * 70)
@@ -616,23 +623,23 @@ def main():
     print(f"  预测天数   : {args.forward_days}")
     print(f"  涨跌阈值   : {args.threshold}")
     print(f"  滑动步长   : {args.step}天")
-    
+
     # 获取股票列表
     stock_list = get_stock_list(args.market, args.stock)
     if args.max_stocks:
         stock_list = dict(list(stock_list.items())[:args.max_stocks])
-    
+
     print(f"  回测股票数 : {len(stock_list)}")
     print(f"  市场       : {args.market}")
     print()
-    
+
     # 逐个回测
     results = []
     total = len(stock_list)
-    
+
     for i, (code, name) in enumerate(stock_list.items(), 1):
         print(f"  [{i}/{total}] 回测 {code} ({name})...", end=" ", flush=True)
-        
+
         result = backtest_single_stock(
             stock_code=code,
             stock_name=name,
@@ -643,26 +650,26 @@ def main():
             step=args.step,
             verbose=args.verbose,
         )
-        
+
         if result:
             results.append(result)
             print(f"准确率: {result['accuracy']:.2%}")
         else:
             print("跳过")
-    
+
     if not results:
         print("\n  没有有效的回测结果")
         return
-    
+
     # 分析结果
     analysis = analyze_results(results)
-    
+
     # 打印报告
     print_report(analysis, args.verbose)
-    
+
     # 生成优化建议
     suggestions = generate_optimization_suggestions(analysis)
-    
+
     print(f"\n{'─' * 70}")
     print("  优化建议")
     print(f"{'─' * 70}")
@@ -674,17 +681,17 @@ def main():
             if suggestion["strategy_notes"]:
                 for note in suggestion["strategy_notes"]:
                     print(f"    - {note}")
-    
+
     if "top_industries" in suggestions:
-        print(f"\n  预测效果好的行业:")
+        print("\n  预测效果好的行业:")
         for item in suggestions["top_industries"]:
             print(f"    ✓ {item['industry']} (准确率: {item['accuracy']:.2%})")
-    
+
     if "bottom_industries" in suggestions:
-        print(f"\n  预测效果差的行业:")
+        print("\n  预测效果差的行业:")
         for item in suggestions["bottom_industries"]:
             print(f"    ✗ {item['industry']} (准确率: {item['accuracy']:.2%})")
-    
+
     # 保存结果
     if args.output:
         output_path = Path(args.output)
@@ -696,7 +703,7 @@ def main():
                 "details": results,
             }, f, ensure_ascii=False, indent=2)
         print(f"\n  结果已保存到: {args.output}")
-    
+
     print("\n" + "=" * 70)
     print("  回测完成")
     print("=" * 70)

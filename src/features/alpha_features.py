@@ -201,8 +201,8 @@ class AlphaFeatures(BaseFeatureExtractor):
             zscore_df = pd.DataFrame(zscore_cols, index=result.index)
             result = pd.concat([result, zscore_df], axis=1)
 
-        # 填充空值
-        result = result.ffill().bfill().fillna(0)
+        # 填充空值（仅用历史数据；bfill 会把未来值泄漏进历史行）
+        result = result.ffill().fillna(0)
 
         return result
 

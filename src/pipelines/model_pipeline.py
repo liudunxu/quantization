@@ -128,13 +128,18 @@ class ModelPipeline:
         # 只要buy_prob和sell_prob有明显差异，就给出方向
         prob_diff = buy_prob - sell_prob
 
+        # action may be int (StockTradingModel) or str (MultiModelEnsemble)
+        action = result["action"]
+        if isinstance(action, (int, float)):
+            action = {1: "BUY", -1: "SELL"}.get(int(action), "HOLD")
+
         if prob_diff > 0.05:  # buy比sell高5%以上
             direction = "UP"
         elif prob_diff < -0.05:  # sell比buy高5%以上
             direction = "DOWN"
-        elif result["action"] == "BUY":
+        elif action == "BUY":
             direction = "UP"
-        elif result["action"] == "SELL":
+        elif action == "SELL":
             direction = "DOWN"
         elif buy_prob > hold_prob and buy_prob > sell_prob:
             direction = "UP"
@@ -149,7 +154,7 @@ class ModelPipeline:
             "hold_prob": float(hold_prob),
             "down_prob": float(sell_prob),
             "confidence": float(result["confidence"]),
-            "action": result["action"],
+            "action": action,
             "current_price": current_price,
         }
 
@@ -177,6 +182,7 @@ class ModelPipeline:
         model,
         eval_df: pd.DataFrame,
         threshold: float = 0.0,
+        forward_days: int = 1,
     ) -> Dict[str, Any]:
         """评估模型指标 - 包含accuracy、precision、recall、F1
 
@@ -184,11 +190,13 @@ class ModelPipeline:
             model: 训练好的模型 (StockTradingModel or MultiModelEnsemble)
             eval_df: 评估数据
             threshold: 涨跌阈值
+            forward_days: 预测期（与训练标签一致；之前固定按次日收益评分，
+                与 forward_days=5 的训练目标不匹配）
 
         Returns:
             包含各类指标的字典
         """
-        if eval_df.empty or len(eval_df) < 2:
+        if eval_df.empty or len(eval_df) < forward_days + 1:
             return {
                 "accuracy": 0.0,
                 "precision_up": 0.0,
@@ -212,15 +220,16 @@ class ModelPipeline:
         total = 0
 
         model_name = getattr(model, "model_name", "")
-        eval_rows = eval_df.iloc[:-1]
+        eval_rows = eval_df.iloc[:-forward_days]
 
         # Fast path: batch prediction for StockTradingModel
         if model_name != "MultiModelEnsemble" and hasattr(model, "predict_batch"):
             try:
                 batch_results = model.predict_batch(eval_rows)
                 actual_returns = (
-                    eval_df["close"].iloc[1:].values - eval_df["close"].iloc[:-1].values
-                ) / eval_df["close"].iloc[:-1].values
+                    eval_df["close"].iloc[forward_days:].values
+                    - eval_df["close"].iloc[:-forward_days].values
+                ) / eval_df["close"].iloc[:-forward_days].values
 
                 for i, (pred_action, _) in enumerate(batch_results):
                     action_map = {1: "UP", 0: "NEUTRAL", -1: "DOWN"}
@@ -263,10 +272,10 @@ class ModelPipeline:
 
         # Fallback path: row-by-row for MultiModelEnsemble or if batch failed
         if total == 0:
-            for i in range(len(eval_df) - 1):
+            for i in range(len(eval_df) - forward_days):
                 row = eval_df.iloc[[i]]
                 current_close = eval_df["close"].iloc[i]
-                next_close = eval_df["close"].iloc[i + 1]
+                next_close = eval_df["close"].iloc[i + forward_days]
                 actual_return = (next_close - current_close) / current_close
 
                 if actual_return > threshold:

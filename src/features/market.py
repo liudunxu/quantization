@@ -105,7 +105,8 @@ class MarketFeatures(BaseFeatureExtractor):
                 df["index_high_52w"] - df["index_low_52w"] + 1e-10
             )
 
-        # Fill NaN values with forward fill then backward fill for remaining
-        df = df.ffill().bfill()
+        # Forward fill only; bfill would leak future values into history.
+        # Leading warm-up NaNs stay NaN (handled downstream).
+        df = df.ffill()
 
         return df

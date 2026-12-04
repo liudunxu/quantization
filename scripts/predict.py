@@ -72,10 +72,12 @@ class PredictionService:
         self._model_pipeline = None
         self._stock_info_cache: Dict[str, StockInfo] = {}
         self._pred_cache: Dict[str, tuple] = {}
-        self._pred_ttl = 14 * 24 * 3600  # 14 days
+        # Signals and models must not outlive one trading day: a 14-day TTL
+        # served two-week-old predictions as today's.
+        self._pred_ttl = 24 * 3600
         self._model_cache: Dict[str, Any] = {}
         self._model_timestamp: Dict[str, float] = {}
-        self._model_ttl = 14 * 24 * 3600  # 14 days
+        self._model_ttl = 24 * 3600
 
     @property
     def config(self):
@@ -132,16 +134,20 @@ class PredictionService:
                     self._stock_info_cache[code] = StockInfoResolver.resolve(code)
         return self._stock_info_cache[code]
 
-    def get_cached_prediction(self, code: str) -> Optional[dict]:
+    def get_cached_prediction(self, code: str, params_key: Optional[str] = None) -> Optional[dict]:
+        """params_key=None returns any cached prediction for the code;
+        otherwise the entry must have been computed with the same params."""
         if code in self._pred_cache:
-            result, ts = self._pred_cache[code]
+            result, ts, key = self._pred_cache[code]
             if time.time() - ts < self._pred_ttl:
-                return result
-            del self._pred_cache[code]
+                if params_key is None or key == params_key:
+                    return result
+            else:
+                del self._pred_cache[code]
         return None
 
-    def cache_prediction(self, code: str, result: dict):
-        self._pred_cache[code] = (result, time.time())
+    def cache_prediction(self, code: str, result: dict, params_key: str = ""):
+        self._pred_cache[code] = (result, time.time(), params_key)
 
     def get_cached_model(self, code: str):
         now = time.time()
@@ -164,6 +170,9 @@ class PredictionService:
     def load_disk_model(self, code: str):
         model_path = self._get_model_dir() / f"{code.replace('.', '_')}_model.pkl"
         if not model_path.exists():
+            return None
+        if time.time() - model_path.stat().st_mtime > self._model_ttl:
+            logger.info(f"Disk model for {code} is older than 24h, ignoring")
             return None
         try:
             import pickle
@@ -235,7 +244,7 @@ def _apply_strategy(args, stock_strategy, code: str, market: str):
         return args
 
     defaults = {
-        "threshold": (0.008, stock_strategy.threshold),
+        "threshold": (None, stock_strategy.threshold),
         "ml_weight": (0.35, stock_strategy.ml_weight),
         "technical_weight": (0.25, stock_strategy.technical_weight),
         "momentum_weight": (0.15, stock_strategy.momentum_weight),
@@ -254,7 +263,7 @@ def run_prediction(
     code: str,
     is_index: bool = False,
     train_days: int = 365,
-    threshold: float = 0.008,
+    threshold: Optional[float] = None,
     refresh: bool = False,
     multi_model: bool = True,
     ml_weight: float = 0.35,
@@ -291,8 +300,11 @@ def run_prediction(
     Returns:
         Prediction result dict
     """
+    # Cache key includes the params that change the result (captured before
+    # per-stock strategy overrides below).
+    pred_params_key = f"{threshold}|{fast_mode}"
     if fast_mode or skip_training:
-        cached = _service.get_cached_prediction(code)
+        cached = _service.get_cached_prediction(code, params_key=pred_params_key)
         if cached is not None:
             logger.info(f"Returning cached prediction for {code}")
             return cached
@@ -309,11 +321,16 @@ def run_prediction(
         except ValueError as e:
             return {"error": str(e)}
 
+    # Canonical label config shared with decide.py (config model.training).
+    # Per-stock strategies may override the threshold; the horizon is global.
+    training_cfg = _service.config.get_section("model").get("training", {})
+    forward_days = int(training_cfg.get("forward_days", 5))
+
     stock_strategy = None
     if not is_index and not skip_params:
         stock_strategy = _service.resolve_strategy(code)
         if stock_strategy:
-            if threshold == 0.008:
+            if threshold is None:
                 threshold = stock_strategy.threshold
             if ml_weight == 0.35:
                 ml_weight = stock_strategy.ml_weight
@@ -323,6 +340,9 @@ def run_prediction(
                 momentum_weight = stock_strategy.momentum_weight
             if not exclude_dates and stock_strategy.exclude_dates:
                 exclude_dates = True
+
+    if threshold is None:
+        threshold = float(training_cfg.get("threshold", 0.01))
 
     if is_index:
         total_days = train_days + 30
@@ -340,7 +360,8 @@ def run_prediction(
         end_date = df["date"].max().strftime("%Y-%m-%d") if "date" in df.columns else None
 
         excluded_dates = _service.dates_manager.get_or_detect_dates(
-            df=df, market=market, start_date=start_date, end_date=end_date, auto_detect=True,
+            df=df, market=market, start_date=start_date, end_date=end_date,
+            auto_detect=True, threshold_std=exclude_threshold,
         )
 
         if excluded_dates:
@@ -359,27 +380,45 @@ def run_prediction(
         train_df = df.iloc[:-30]
         eval_df = df.iloc[-30:]
     else:
-        train_df, eval_df = _service.data_pipeline.split_train_eval(df, backtest_days=30)
+        train_df, eval_df = _service.data_pipeline.split_train_eval(
+            df, backtest_days=30, purge_days=forward_days
+        )
 
     should_train = not skip_training and not fast_mode
-    trend_weight = stock_strategy.trend_label_weight if stock_strategy else 0.30
-    momentum_label_weight = stock_strategy.momentum_label_weight if stock_strategy else 0.30
-    market_label_weight = stock_strategy.market_label_weight if stock_strategy else 0.20
+    trend_weight = (
+        stock_strategy.trend_label_weight if stock_strategy
+        else training_cfg.get("trend_weight", 0.15)
+    )
+    momentum_label_weight = (
+        stock_strategy.momentum_label_weight if stock_strategy
+        else training_cfg.get("momentum_weight", 0.15)
+    )
+    market_label_weight = (
+        stock_strategy.market_label_weight if stock_strategy
+        else training_cfg.get("market_weight", 0.10)
+    )
+    use_composite = training_cfg.get("use_composite_labels", True)
+    label_kwargs = dict(
+        use_composite_labels=use_composite,
+        trend_weight=trend_weight,
+        momentum_weight=momentum_label_weight,
+        market_weight=market_label_weight,
+    )
 
     if should_train:
         if multi_model:
             from src.models import MultiModelEnsemble
             ensemble = MultiModelEnsemble()
-            train_result = ensemble.train(train_df, forward_days=1, threshold=threshold)
+            train_result = ensemble.train(
+                train_df, forward_days=forward_days, threshold=threshold,
+                **label_kwargs,
+            )
             model = ensemble
             logger.info(f"Models trained: {train_result.get('models_trained', [])}")
         else:
             model = _service.model_pipeline.train(
-                train_df, forward_days=1, threshold=threshold,
-                use_composite_labels=True,
-                trend_weight=trend_weight,
-                momentum_weight=momentum_label_weight,
-                market_weight=market_label_weight,
+                train_df, forward_days=forward_days, threshold=threshold,
+                **label_kwargs,
             )
         _service.cache_model(code, model)
         _service.save_disk_model(code, model)
@@ -394,15 +433,15 @@ def run_prediction(
                 if multi_model:
                     from src.models import MultiModelEnsemble
                     ensemble = MultiModelEnsemble()
-                    ensemble.train(train_df, forward_days=1, threshold=threshold)
+                    ensemble.train(
+                        train_df, forward_days=forward_days, threshold=threshold,
+                        **label_kwargs,
+                    )
                     model = ensemble
                 else:
                     model = _service.model_pipeline.train(
-                        train_df, forward_days=1, threshold=threshold,
-                        use_composite_labels=True,
-                        trend_weight=trend_weight,
-                        momentum_weight=momentum_label_weight,
-                        market_weight=market_label_weight,
+                        train_df, forward_days=forward_days, threshold=threshold,
+                        **label_kwargs,
                     )
                 _service.cache_model(code, model)
                 _service.save_disk_model(code, model)
@@ -413,7 +452,9 @@ def run_prediction(
             "precision_down": 0.5, "recall_down": 0.5, "f1_down": 0.5,
         }
     else:
-        eval_metrics = _service.model_pipeline.evaluate_metrics(model, eval_df, threshold=threshold)
+        eval_metrics = _service.model_pipeline.evaluate_metrics(
+            model, eval_df, threshold=threshold, forward_days=forward_days
+        )
         _service.save_disk_metrics(code, eval_metrics)
 
     accuracy = eval_metrics["accuracy"]
@@ -475,7 +516,7 @@ def run_prediction(
             clean_data[key] = value
 
     if fast_mode or skip_training:
-        _service.cache_prediction(code, clean_data)
+        _service.cache_prediction(code, clean_data, params_key=pred_params_key)
 
     return clean_data
 
@@ -512,7 +553,7 @@ def parse_args():
     parser.add_argument("--stock", type=str, help="股票代码 (如 000001.SZ, 0700.HK, AAPL)")
     parser.add_argument("--index", type=str, help="A股指数代码")
     parser.add_argument("--train-days", type=int, default=365, help="训练天数 (默认: 365)")
-    parser.add_argument("--threshold", type=float, default=0.008, help="涨跌阈值 (默认: 0.008)")
+    parser.add_argument("--threshold", type=float, default=None, help="涨跌阈值 (默认读 config model.training)")
     parser.add_argument("--output", choices=["text", "json", "csv"], default="text", help="输出格式 (默认: text)")
     parser.add_argument("--refresh", action="store_true", help="强制刷新数据缓存")
     parser.add_argument("--verbose", action="store_true", help="详细输出")
@@ -528,7 +569,10 @@ def parse_args():
     parser.add_argument("--batch", type=str, help="批量预测，逗号分隔股票代码 (如 '000001.SZ,0700.HK')")
     parser.add_argument("--serve", action="store_true", help="启动 HTTP API 服务 (FastAPI)")
     parser.add_argument("--host", type=str, default="127.0.0.1", help="HTTP 服务监听地址")
-    parser.add_argument("--port", type=int, default=8000, help="HTTP 服务监听端口")
+    parser.add_argument(
+        "--port", type=int, default=int(os.environ.get("PORT", "8000")),
+        help="HTTP 服务监听端口 (默认读 PORT 环境变量，兼容 Render/HF Spaces)",
+    )
     return parser.parse_args()
 
 
@@ -686,7 +730,7 @@ def start_server(host: str = "127.0.0.1", port: int = 8000):
 
     @app.middleware("http")
     async def internal_auth_middleware(request, call_next):
-        if request.url.path == "/health" or request.url.path == "/docs" or request.url.path == "/openapi.json":
+        if request.url.path in ("/", "/health", "/docs", "/openapi.json", "/favicon.ico"):
             return await call_next(request)
         if INTERNAL_SECRET:
             auth = request.headers.get("X-Internal-Auth")
@@ -707,12 +751,22 @@ def start_server(host: str = "127.0.0.1", port: int = 8000):
     async def health():
         return {"status": "ok", "service": "stock-prediction-api", "version": "2.0.0"}
 
+    @app.get("/")
+    async def web_ui():
+        """Single-file web UI (no build step, no extra dependencies)."""
+        from fastapi.responses import HTMLResponse
+
+        page = Path(__file__).parent.parent / "src" / "web" / "index.html"
+        if not page.exists():
+            raise HTTPException(status_code=404, detail="Web UI not found")
+        return HTMLResponse(page.read_text(encoding="utf-8"))
+
     @app.get("/predict")
     async def predict(
         stock: str = Query(None, description="股票代码 (如 000001.SZ, 0700.HK, AAPL)"),
         index: str = Query(None, description="A股指数代码"),
         train_days: int = Query(365, description="训练天数"),
-        threshold: float = Query(0.008, description="涨跌阈值"),
+        threshold: Optional[float] = Query(None, description="涨跌阈值 (默认读 config)"),
         refresh: bool = Query(False, description="强制刷新数据"),
         multi_model: bool = Query(True, description="使用多模型集成"),
         ml_weight: float = Query(0.35, description="ML模型权重"),
@@ -788,7 +842,7 @@ def start_server(host: str = "127.0.0.1", port: int = 8000):
             result = await asyncio.wait_for(
                 loop.run_in_executor(
                     _executor, run_prediction,
-                    code, is_index, 90, 0.008, False,
+                    code, is_index, 90, None, False,
                     False, 0.35, 0.25, 0.15,
                     False, 2.0, True, True, True, True, True,
                 ),
@@ -808,7 +862,7 @@ def start_server(host: str = "127.0.0.1", port: int = 8000):
     async def predict_batch(
         stocks: str = Query(..., description="逗号分隔的股票代码 (如 000001.SZ,0700.HK)"),
         train_days: int = Query(365, description="训练天数"),
-        threshold: float = Query(0.008, description="涨跌阈值"),
+        threshold: Optional[float] = Query(None, description="涨跌阈值 (默认读 config)"),
         fast_mode: bool = Query(True, description="快速模式"),
     ):
         codes = [c.strip() for c in stocks.split(",") if c.strip()]
@@ -817,9 +871,18 @@ def start_server(host: str = "127.0.0.1", port: int = 8000):
 
         loop = asyncio.get_event_loop()
         try:
+            # Forward the query params; dropping them ran full training per
+            # stock even with fast_mode=true (usually a 504 timeout).
+            from functools import partial
+
             results = await asyncio.wait_for(
                 loop.run_in_executor(
-                    _executor, run_batch_prediction, codes,
+                    _executor,
+                    partial(
+                        run_batch_prediction, codes,
+                        train_days=train_days, threshold=threshold,
+                        fast_mode=fast_mode,
+                    ),
                 ),
                 timeout=120,
             )
@@ -864,6 +927,7 @@ def start_server(host: str = "127.0.0.1", port: int = 8000):
         _executor.shutdown(wait=False)
 
     print("\n  Starting Stock Prediction API v2.0...")
+    print(f"  Web UI : http://{host}:{port}/")
     print(f"  Server : http://{host}:{port}")
     print(f"  Docs   : http://{host}:{port}/docs")
     print(f"  Health : http://{host}:{port}/health")

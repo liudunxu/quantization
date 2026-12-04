@@ -26,27 +26,42 @@ class BaseFeatureExtractor(ABC):
         """Extract features for a stock."""
         pass
 
+    @staticmethod
+    def _expected_latest_trading_day(stock_code: str) -> pd.Timestamp:
+        """Most recent weekday the data should reach (holiday-agnostic).
+
+        US markets close after CN/HK, so for US codes yesterday's bar is the
+        freshest achievable. On holidays this triggers one harmless refresh.
+        """
+        d = pd.Timestamp.today().normalize()
+        if not stock_code.endswith((".SZ", ".SH", ".HK")):
+            d -= pd.Timedelta(days=1)
+        while d.weekday() >= 5:
+            d -= pd.Timedelta(days=1)
+        return d
+
     def get_or_extract(
         self, stock_code: str, force_refresh: bool = False, **kwargs
     ) -> pd.DataFrame:
         """Get features from cache or extract if not available.
 
-        Supports incremental updates: only fetches missing data since last cache date.
+        Cache is only served when it reaches the latest expected trading day;
+        row count alone is not freshness (a 365-row cache can end days ago).
         """
         days = kwargs.get("days")
 
         if self.cache and not force_refresh:
             cached = self.cache.get(stock_code, self.feature_type)
-            if cached is not None and not cached.empty:
-                # Check if cached data has enough rows
-                if days and len(cached) >= days:
-                    cached = (
+            if cached is not None and not cached.empty and "date" in cached.columns:
+                latest = pd.to_datetime(cached["date"]).max()
+                fresh = latest >= self._expected_latest_trading_day(stock_code)
+                if fresh and ((days and len(cached) >= days) or not days):
+                    return (
                         cached.sort_values("date").tail(days).reset_index(drop=True)
+                        if days
+                        else cached
                     )
-                    return cached
-                elif not days:
-                    return cached
-                # else: need more data, fall through to extract
+                # else: stale or too short, fall through to extract
 
         df = self.extract(stock_code, **kwargs)
 

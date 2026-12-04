@@ -17,6 +17,7 @@ except ImportError:
     logger.warning("LightGBM not installed. Install with: pip install lightgbm")
 
 from .base import BaseModel
+from .trainer import create_labels
 
 # Feature categories (same as CatBoost)
 FEATURE_CATEGORIES = {
@@ -89,69 +90,9 @@ class LightGBMModel(BaseModel):
         """Return model name."""
         return "LightGBM"
 
-    def _create_composite_labels(
-        self,
-        df: pd.DataFrame,
-        forward_days: int = 5,
-        threshold: float = 0.02,
-        trend_weight: float = 0.3,
-        momentum_weight: float = 0.3,
-        market_weight: float = 0.2,
-    ) -> pd.Series:
-        """Create composite labels matching CatBoost's method for consistency."""
-        future_returns = df["close"].shift(-forward_days) / df["close"] - 1
-
-        # 1. Future return score (required condition)
-        return_score = pd.Series(0.0, index=df.index)
-        return_score[future_returns > threshold] = 1.0
-        return_score[future_returns < -threshold] = -1.0
-
-        # 2. Trend score (MA arrangement)
-        trend_score = pd.Series(0.0, index=df.index)
-        if "ma_bullish_arrange" in df.columns and "ma_bearish_arrange" in df.columns:
-            trend_score[df["ma_bullish_arrange"] == 1] = 1.0
-            trend_score[df["ma_bearish_arrange"] == 1] = -1.0
-
-        # 3. Momentum score (RSI, MACD)
-        momentum_score = pd.Series(0.0, index=df.index)
-        if "rsi" in df.columns:
-            momentum_score[df["rsi"] > 60] += 0.5
-            momentum_score[df["rsi"] < 40] -= 0.5
-        if "macd_hist" in df.columns:
-            momentum_score[df["macd_hist"] > 0] += 0.5
-            momentum_score[df["macd_hist"] < 0] -= 0.5
-        momentum_score = momentum_score.clip(-1.0, 1.0)
-
-        # 4. Market score
-        market_score = pd.Series(0.0, index=df.index)
-        if "index_returns" in df.columns:
-            market_score[df["index_returns"] > 0.01] = 0.5
-            market_score[df["index_returns"] < -0.01] = -0.5
-
-        # Combine into composite signal
-        return_weight = 1.0 - trend_weight - momentum_weight - market_weight
-        composite = (
-            return_score * return_weight
-            + trend_score * trend_weight
-            + momentum_score * momentum_weight
-            + market_score * market_weight
-        )
-
-        # Create final labels
-        labels = pd.Series(0, index=df.index)
-        buy_threshold = 0.05
-        sell_threshold = -0.05
-
-        buy_condition = (composite >= buy_threshold) & (future_returns > threshold * 0.2)
-        sell_condition = (composite <= sell_threshold) & (future_returns < -threshold * 0.2)
-
-        labels[buy_condition] = 1
-        labels[sell_condition] = -1
-
-        return labels
-
     def _prepare_data(
-        self, df: pd.DataFrame, forward_days: int = 5, threshold: float = 0.01
+        self, df: pd.DataFrame, forward_days: int = 5, threshold: float = 0.01,
+        label_kwargs: Optional[Dict] = None,
     ) -> tuple:
         """Prepare features and labels for training."""
         exclude_cols = [
@@ -182,8 +123,8 @@ class LightGBMModel(BaseModel):
         X = X.fillna(0)
         X = X.replace([np.inf, -np.inf], 0)
 
-        # Create labels using composite method
-        labels = self._create_composite_labels(df, forward_days, threshold)
+        # Create labels via the shared label function (single source of truth)
+        labels = create_labels(df, forward_days, threshold, **(label_kwargs or {}))
 
         valid_idx = ~labels.isna()
         X = X[valid_idx]
@@ -200,7 +141,14 @@ class LightGBMModel(BaseModel):
         **kwargs,
     ) -> Dict[str, Any]:
         """Train LightGBM model."""
-        X, labels = self._prepare_data(df, forward_days, threshold)
+        label_kwargs = {
+            k: kwargs[k]
+            for k in ("use_composite", "trend_weight", "momentum_weight", "market_weight")
+            if k in kwargs
+        }
+        if "use_composite_labels" in kwargs:
+            label_kwargs["use_composite"] = kwargs["use_composite_labels"]
+        X, labels = self._prepare_data(df, forward_days, threshold, label_kwargs)
 
         if len(X) < 20:
             raise ValueError(f"Insufficient data: {len(X)} samples")

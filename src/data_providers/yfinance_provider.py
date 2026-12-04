@@ -45,8 +45,12 @@ class YFinanceProvider(BaseDataProvider):
 
         for attempt in range(retry_count):
             try:
+                # Request extra calendar days: "days" means trading rows, and
+                # weekends/holidays otherwise shrink the window (~250/365).
+                # auto_adjust=True: split/dividend-adjusted prices, consistent
+                # with the qfq adjustment used by akshare/baostock/tushare.
                 data = yf.download(
-                    symbol, period=f"{days}d", auto_adjust=False, progress=False, timeout=5
+                    symbol, period=f"{days * 2}d", auto_adjust=True, progress=False, timeout=5
                 )
 
                 if data.empty:
@@ -97,6 +101,12 @@ class YFinanceProvider(BaseDataProvider):
                 )
 
                 df = df.reset_index()
+                # Normalize to tz-naive midnight (yfinance returns tz-aware
+                # dates; other providers are naive and merges would crash).
+                df["date"] = (
+                    pd.to_datetime(df["date"]).dt.tz_localize(None).dt.normalize()
+                )
+                df = df.sort_values("date").tail(days).reset_index(drop=True)
 
                 if self._validate_data(df):
                     logger.info(

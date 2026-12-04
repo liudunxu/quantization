@@ -102,8 +102,8 @@ def extract_index_features(index_code: str, days: int = 120) -> pd.DataFrame:
         if event_cols:
             df = df.merge(events_df[["date"] + event_cols], on="date", how="left")
 
-    # Fill NaN values
-    df = df.ffill().bfill().fillna(0)
+    # Fill NaN values (forward only; bfill leaks future values into history)
+    df = df.ffill().fillna(0)
     df = df.replace([float("inf"), float("-inf")], 0)
 
     logger.info(

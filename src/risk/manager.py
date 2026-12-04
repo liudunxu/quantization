@@ -5,6 +5,7 @@ For mid-term (swing) trading with at most 1 round-trip per stock per day.
 
 import json
 import logging
+import os
 from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
@@ -13,6 +14,18 @@ from typing import Dict, List, Optional, Tuple
 logger = logging.getLogger(__name__)
 
 DEFAULT_DB_PATH = "cache/portfolio.db"
+
+
+def currency_of_market(market: str) -> str:
+    """Trading currency of a market identifier (no FX conversion)."""
+    m = (market or "").lower()
+    if m in ("a", "a_share", "cn"):
+        return "CNY"
+    if m in ("hk", "hk_share"):
+        return "HKD"
+    if m in ("us", "us_share"):
+        return "USD"
+    return ""
 
 
 @dataclass
@@ -30,10 +43,16 @@ class Position:
     take_profit: float = 0.0
     cost_basis: float = 0.0
     notes: str = ""
+    price_updated_at: str = ""
 
     @property
     def market_value(self) -> float:
         return self.current_price * self.shares
+
+    @property
+    def currency(self) -> str:
+        """Trading currency of the position's market (no FX conversion)."""
+        return currency_of_market(self.market)
 
     @property
     def profit_loss(self) -> float:
@@ -61,6 +80,7 @@ class TradeRecord:
     stop_loss: float = 0.0
     take_profit: float = 0.0
     notes: str = ""
+    market: str = ""
 
 
 class PositionSizer:
@@ -258,18 +278,31 @@ class RiskManager:
                 for t_data in data.get("trades", []):
                     self._trades.append(TradeRecord(**t_data))
             except Exception as e:
-                logger.warning(f"Failed to load portfolio: {e}")
+                # This is a money ledger: silently starting empty and then
+                # overwriting the file would erase all positions. Keep the
+                # corrupt file for recovery and fail loudly.
+                backup = self.db_path.with_suffix(".corrupt")
+                try:
+                    self.db_path.replace(backup)
+                except OSError:
+                    pass
+                raise RuntimeError(
+                    f"Portfolio file {self.db_path} is corrupt ({e}). "
+                    f"Moved to {backup}; restore it before trading."
+                ) from e
 
     def _save(self):
-        try:
-            data = {
-                "positions": {code: asdict(pos) for code, pos in self._positions.items()},
-                "trades": [asdict(t) for t in self._trades],
-            }
-            with open(self.db_path, "w") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
-        except Exception as e:
-            logger.warning(f"Failed to save portfolio: {e}")
+        data = {
+            "positions": {code: asdict(pos) for code, pos in self._positions.items()},
+            "trades": [asdict(t) for t in self._trades],
+        }
+        # Atomic write: a crash mid-write must not truncate the ledger.
+        tmp = self.db_path.with_suffix(".tmp")
+        with open(tmp, "w") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        tmp.replace(self.db_path)
 
     # ---- Position Management ----
 
@@ -285,8 +318,19 @@ class RiskManager:
         notes: str = "",
     ) -> Position:
         """Open a new position. Closes existing position for same stock first."""
+        if entry_price <= 0 or shares <= 0:
+            raise ValueError("entry_price and shares must be positive")
+        if stop_loss > 0 and stop_loss >= entry_price:
+            raise ValueError("stop_loss must be below entry_price for a long")
+        if take_profit > 0 and take_profit <= entry_price:
+            raise ValueError("take_profit must be above entry_price for a long")
+
         if stock_code in self._positions:
-            self.close_position(stock_code, entry_price, "replace")
+            # Close at the last known price, not the new entry price
+            # (closing at the new buy price fabricates realized P&L).
+            old = self._positions[stock_code]
+            exit_price = old.current_price if old.current_price > 0 else old.entry_price
+            self.close_position(stock_code, exit_price, "replace")
 
         pos = Position(
             stock_code=stock_code,
@@ -313,6 +357,7 @@ class RiskManager:
             stop_loss=stop_loss,
             take_profit=take_profit,
             notes=notes,
+            market=market,
         ))
         self._save()
         logger.info(f"Opened position: {stock_code} {shares}@{entry_price:.2f}")
@@ -341,6 +386,7 @@ class RiskManager:
             stop_loss=pos.stop_loss,
             take_profit=pos.take_profit,
             notes=f"{reason}".strip(),
+            market=pos.market,
         )
         del self._positions[stock_code]
         self._trades.append(trade)
@@ -357,6 +403,7 @@ class RiskManager:
         """Update current price for a position."""
         if stock_code in self._positions:
             self._positions[stock_code].current_price = current_price
+            self._positions[stock_code].price_updated_at = date.today().isoformat()
 
     def update_prices(self, prices: Dict[str, float]):
         """Batch update current prices."""
@@ -379,9 +426,15 @@ class RiskManager:
 
         total_risk = 0.0
         for pos in self._positions.values():
-            if pos.entry_price > 0 and pos.stop_loss > 0:
-                risk_per_share = pos.entry_price - pos.stop_loss
-                total_risk += risk_per_share * pos.shares
+            if pos.entry_price <= 0 or pos.shares <= 0:
+                continue
+            if pos.stop_loss > 0:
+                risk_per_share = max(pos.entry_price - pos.stop_loss, 0.0)
+            else:
+                # No stop set: assume a default 7% adverse move instead of
+                # counting the position as zero risk.
+                risk_per_share = pos.entry_price * 0.07
+            total_risk += risk_per_share * pos.shares
 
         max_risk = total_capital * self.sizer.max_portfolio_risk_pct
         if total_risk >= max_risk:
@@ -444,6 +497,24 @@ class RiskManager:
         total_pnl = self.total_profit_loss()
         total_cost = self.total_cost_basis()
         invested = total_cost if total_cost > 0 else 1
+
+        # Per-currency subtotals: summing CNY/HKD/USD into one "¥" number
+        # is meaningless without FX rates.
+        by_currency: Dict[str, Dict[str, float]] = {}
+        for pos in self._positions.values():
+            ccy = pos.currency or "UNKNOWN"
+            b = by_currency.setdefault(
+                ccy, {"invested": 0.0, "market_value": 0.0, "pnl": 0.0}
+            )
+            b["invested"] += pos.cost_basis
+            b["market_value"] += pos.market_value
+            b["pnl"] += pos.profit_loss
+        by_currency = {k: {kk: round(vv, 2) for kk, vv in v.items()}
+                       for k, v in by_currency.items()}
+
+        # Cash ledger: initial capital minus open cost basis PLUS realized
+        # P&L from closed trades (previously realized gains never entered cash).
+        realized = self.trade_statistics().get("net_pnl", 0.0)
         return {
             "date": date.today().isoformat(),
             "total_capital": total_capital,
@@ -452,7 +523,11 @@ class RiskManager:
             "total_market_value": round(self.total_market_value(), 2),
             "total_pnl": round(total_pnl, 2),
             "total_pnl_pct": f"{total_pnl / invested:+.1%}" if invested > 0 else "0%",
-            "cash_available": round(total_capital - total_cost, 2),
+            "realized_pnl": realized,
+            "cash_available": round(total_capital - total_cost + realized, 2),
+            "by_currency": by_currency,
+            "currencies": sorted(by_currency.keys()),
+            "mixed_currency": len(by_currency) > 1,
             "positions": positions,
         }
 
@@ -464,20 +539,51 @@ class RiskManager:
         return list(self._trades)
 
     def trade_statistics(self) -> dict:
-        """Calculate trading statistics from history."""
+        """Realized P&L from closed round-trips (FIFO matching per stock).
+
+        total_sold - total_bought over ALL history is wrong: buys of still-open
+        positions would count as losses.
+        """
         sells = [t for t in self._trades if t.direction == "sell"]
         if not sells:
-            return {"total_trades": 0}
+            return {"total_trades": 0, "net_pnl": 0.0}
 
-        buy_trades = [t for t in self._trades if t.direction == "buy"]
-        total_bought = sum(t.amount for t in buy_trades)
+        open_lots: Dict[str, List[List[float]]] = {}  # code -> [[price, shares], ...]
+        realized = 0.0
+        realized_by_ccy: Dict[str, float] = {}
+        closed_trades = 0
+        for t in self._trades:
+            if t.direction == "buy":
+                open_lots.setdefault(t.stock_code, []).append([t.price, float(t.shares)])
+            elif t.direction == "sell":
+                lots = open_lots.get(t.stock_code, [])
+                remaining = float(t.shares)
+                matched = 0.0
+                ccy = currency_of_market(t.market) or "UNKNOWN"
+                while remaining > 0 and lots:
+                    lot_price, lot_shares = lots[0]
+                    take = min(remaining, lot_shares)
+                    pnl = (t.price - lot_price) * take
+                    realized += pnl
+                    realized_by_ccy[ccy] = realized_by_ccy.get(ccy, 0.0) + pnl
+                    matched += take
+                    remaining -= take
+                    lot_shares -= take
+                    if lot_shares <= 0:
+                        lots.pop(0)
+                    else:
+                        lots[0][1] = lot_shares
+                if matched > 0:
+                    closed_trades += 1
+
+        total_bought = sum(t.amount for t in self._trades if t.direction == "buy")
         total_sold = sum(t.amount for t in sells)
-
         return {
-            "total_trades": len(sells),
+            "total_trades": closed_trades,
             "total_bought": round(total_bought, 2),
             "total_sold": round(total_sold, 2),
-            "net_pnl": round(total_sold - total_bought, 2),
+            "net_pnl": round(realized, 2),
+            "net_pnl_by_currency": {k: round(v, 2) for k, v in realized_by_ccy.items()},
         }
 
 

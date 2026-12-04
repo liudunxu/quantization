@@ -1,24 +1,23 @@
 """Unit tests for the stock trading system."""
 
-import unittest
-import tempfile
 import shutil
-from pathlib import Path
-import pandas as pd
-import numpy as np
-
 import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src.utils.cache import FeatureCache
-from src.utils.stock_info import StockInfoResolver, StockInfo
 from src.backtest.engine import (
     BacktestEngine,
     BuyAndHoldStrategy,
     HighSellLowBuyStrategy,
-    Strategy,
 )
+from src.utils.cache import FeatureCache
+from src.utils.stock_info import StockInfoResolver
 
 
 class TestCache(unittest.TestCase):

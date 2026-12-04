@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 # noqa: E402 - imports must come after sys.path.insert
 from src.backtest import (  # noqa: E402
     BacktestEngine,
+    BuyAndHoldStrategy,
     HybridStrategy,
     MLStrategy,
     RollingHybridStrategy,
@@ -109,19 +110,16 @@ def get_strategy_decision(signals: pd.Series) -> tuple:
 
     last_signal = signals.iloc[-1]
 
-    # Calculate conviction based on recent signals
+    # Conviction from recent signals AGREED with the current direction
+    # (abs(sum) rewarded contradicting history: BUY after 4 SELLs got 0.9).
     recent = signals.iloc[-5:]
     recent_sum = recent.sum()
 
     if last_signal == 1:
-        # BUY signal - check conviction
-        conviction = 0.6 + 0.1 * min(
-            abs(recent_sum), 3
-        )  # 0.6-0.9 based on recent history
+        conviction = 0.6 + 0.1 * min(max(recent_sum, 0), 3)  # 0.6-0.9
         return "BUY", min(conviction, 1.0)
     elif last_signal == -1:
-        # SELL signal - higher conviction for sell
-        conviction = 0.7 + 0.1 * min(abs(recent_sum), 3)  # 0.7-1.0
+        conviction = 0.7 + 0.1 * min(max(-recent_sum, 0), 3)  # 0.7-1.0
         return "SELL", min(conviction, 1.0)
     else:
         # HOLD - check if recent signals show momentum
@@ -139,6 +137,7 @@ def calculate_suggested_lots(
     cash: float = 100000,
     risk_pct: float = 0.01,
     atr_multiplier: float = 1.2,
+    lot_size: int = 100,
 ) -> dict:
     """Calculate suggested trading lots based on ATR risk model.
 
@@ -149,19 +148,21 @@ def calculate_suggested_lots(
         cash: Available cash (default 100000)
         risk_pct: Risk percentage per trade (default 1%)
         atr_multiplier: ATR multiplier for stop distance (default 1.2)
+        lot_size: Shares per lot (100 for A-shares, 1 for US)
 
     Returns:
         dict with lots, shares, estimated_cost, stop_loss, take_profit, position_pct
     """
+    empty = {
+        "lots": 0,
+        "shares": 0,
+        "estimated_cost": 0,
+        "stop_loss": 0,
+        "take_profit": 0,
+        "position_pct": 0,
+    }
     if action == "HOLD" or price <= 0:
-        return {
-            "lots": 0,
-            "shares": 0,
-            "estimated_cost": 0,
-            "stop_loss": 0,
-            "take_profit": 0,
-            "position_pct": 0,
-        }
+        return empty
 
     # Risk amount
     risk_amount = cash * risk_pct
@@ -169,17 +170,17 @@ def calculate_suggested_lots(
     # Stop distance based on ATR
     stop_distance = atr * atr_multiplier if atr > 0 else price * 0.04
 
-    # Position size based on risk
+    # Position size based on risk, rounded DOWN to lots and capped by cash.
+    # Never force a minimum lot: that can exceed both the risk budget and
+    # the available cash (e.g. a ¥1500 stock with ¥100k capital).
     position_value = risk_amount / (stop_distance / price)
-    shares = int(position_value / price / 100) * 100  # Round to lots
+    shares = int(position_value / price / lot_size) * lot_size
+    max_affordable = int(cash / price / lot_size) * lot_size
+    shares = min(shares, max_affordable)
+    if shares <= 0:
+        return empty
 
-    # For expensive stocks (>100), allow smaller minimum (50 shares)
-    if shares < 50 and price > 100:
-        shares = 50
-    elif shares < 100:
-        shares = 100
-
-    lots = shares / 100
+    lots = shares / lot_size
 
     # Calculate position percentage
     estimated_cost = shares * price
@@ -282,6 +283,7 @@ def print_all_strategy_decisions(
     full_history_df: pd.DataFrame,
     model: StockTradingModel,
     min_samples: int,
+    signals_cache: Optional[dict] = None,
 ) -> tuple:
     """Print decisions for all strategies and return the best one.
 
@@ -305,16 +307,17 @@ def print_all_strategy_decisions(
             continue
 
         try:
-            # Generate signals using full history for ML-based strategies
-            if isinstance(
-                strategy,
-                (MLStrategy, HybridStrategy, RollingMLStrategy, RollingHybridStrategy),
-            ):
-                signals = strategy.generate_signals(full_history_df)
-                # Extract signals for backtest period
-                signals = signals.iloc[-len(backtest_df) :]
-            else:
+            # Reuse signals from the backtest when available (regenerating
+            # retrained every rolling model a second time). All strategies
+            # use full history for indicator warm-up consistency.
+            cached = signals_cache.get(strategy.name) if signals_cache else None
+            if cached is not None:
+                signals = cached.iloc[-len(backtest_df) :]
+            elif isinstance(strategy, BuyAndHoldStrategy):
                 signals = strategy.generate_signals(backtest_df)
+            else:
+                signals = strategy.generate_signals(full_history_df)
+                signals = signals.iloc[-len(backtest_df) :]
 
             action, confidence = get_strategy_decision(signals)
             is_ml = isinstance(
@@ -1076,11 +1079,14 @@ def print_stock_core_data(
 
 def _process_important_dates(
     features_df: pd.DataFrame, market: str, args, config
-) -> list:
-    """Process and filter extreme volatility dates."""
+) -> tuple:
+    """Process and filter extreme volatility dates.
+
+    Returns (filtered_df, excluded_dates).
+    """
     excluded_dates = []
     if not args.exclude_dates:
-        return excluded_dates
+        return features_df, excluded_dates
 
     print("\n  Processing important dates...")
     dates_manager = get_important_dates_manager()
@@ -1101,6 +1107,7 @@ def _process_important_dates(
         start_date=start_date,
         end_date=end_date,
         auto_detect=True,
+        threshold_std=args.exclude_threshold,
     )
     if excluded_dates:
         print(f"  Found {len(excluded_dates)} extreme volatility dates to exclude")
@@ -1111,7 +1118,9 @@ def _process_important_dates(
 
         features_df_dates = pd.to_datetime(features_df["date"]).dt.strftime("%Y-%m-%d")
         mask = ~features_df_dates.isin(excluded_dates)
-        features_df.loc[mask].reset_index(drop=True)
+        # Assign the filtered frame: dropping the result made --exclude-dates
+        # a complete no-op.
+        features_df = features_df.loc[mask].reset_index(drop=True)
         print(f"  Remaining samples after filtering: {len(features_df)}")
 
         if len(features_df) < 30:
@@ -1127,7 +1136,7 @@ def _process_important_dates(
             excluded_dates = []
     else:
         print("  No extreme volatility dates detected")
-    return excluded_dates
+    return features_df, excluded_dates
 
 
 def _update_realtime_price(features_df: pd.DataFrame, stock_code: str) -> None:
@@ -1162,10 +1171,16 @@ def _train_model(features_df: pd.DataFrame, args, config) -> StockTradingModel:
     momentum_weight = training_config.get("momentum_weight", 0.30)
     market_weight = training_config.get("market_weight", 0.20)
 
-    train_df = features_df.iloc[: -args.backtest_days]
-    eval_df = features_df.iloc[-args.backtest_days :]
+    # Purge forward_days rows between train and backtest: labels look
+    # forward_days ahead, so boundary rows would peek into the test window.
+    train_df = features_df.iloc[: -(args.backtest_days + forward_days)]
+    # Early-stop on a validation slice carved from TRAIN. Using the backtest
+    # window as eval_set is model selection on the test set.
+    val_size = max(20, len(train_df) // 5)
+    eval_df = train_df.iloc[-val_size:]
+    train_df = train_df.iloc[:-val_size]
     print(f"\n  Training samples  : {len(train_df)}")
-    print(f"  Evaluation samples: {len(eval_df)}")
+    print(f"  Validation samples: {len(eval_df)} (early stopping)")
     print(f"  Forward days      : {forward_days}")
     print(f"  Threshold         : {threshold:.3f} ({threshold * 100:.2f}%)")
     print(f"  Composite labels  : {use_composite_labels}")
@@ -1204,7 +1219,8 @@ def _get_prediction(model: StockTradingModel, features_df: pd.DataFrame):
 
 
 def _run_backtest_comparison(
-    features_df: pd.DataFrame, args, config, stock_info, model
+    features_df: pd.DataFrame, args, config, stock_info, model,
+    strategies, signals_cache,
 ):
     """Run backtest and return results."""
     print_section(" BACKTEST COMPARISON")
@@ -1213,33 +1229,36 @@ def _run_backtest_comparison(
         print("\n  Not enough data for backtesting")
         return None, None
 
-    market_map = {
+    market_key = _market_key(stock_info.market)
+    print(f"\n  Market config : {market_key}")
+
+    engine = BacktestEngine(
+        initial_cash=config.get("backtest.initial_cash", 100000),
+        commission=config.get("backtest.commission", 0.001),
+        slippage=config.get("backtest.slippage", 0.001),
+        max_drawdown_threshold=config.get("backtest.max_drawdown_threshold", 0.20),
+        lot_size=1 if market_key == "us" else 100,
+        t_plus_one=(market_key == "a_share"),
+        sell_tax=config.get("backtest.sell_tax_a_share", 0.0005)
+        if market_key == "a_share" else 0.0,
+    )
+    results_df = engine.compare_strategies(
+        backtest_df, strategies, full_history_df=features_df,
+        signals_cache=signals_cache,
+    )
+    print_backtest_comparison(results_df)
+    return backtest_df, results_df
+
+
+def _market_key(market: str) -> str:
+    """Normalize StockInfoResolver market names to strategy market keys."""
+    return {
         "a_share": "a_share",
         "hk": "hk",
         "hk_share": "hk",
         "us": "us",
         "us_share": "us",
-    }
-    market_key = market_map.get(stock_info.market, "default")
-    print(f"\n  Market config : {market_key}")
-
-    min_samples = config.get_section("model").get("strategy", {}).get("min_samples", 20)
-    strategies = get_market_strategies(
-        model=model,
-        market=market_key,
-        min_samples=min_samples,
-        require_bull_market_for_buy=True,
-    )
-    engine = BacktestEngine(
-        initial_cash=config.get("backtest.initial_cash", 100000),
-        commission=config.get("backtest.commission", 0.001),
-        slippage=config.get("backtest.slippage", 0.001),
-    )
-    results_df = engine.compare_strategies(
-        backtest_df, strategies, full_history_df=features_df
-    )
-    print_backtest_comparison(results_df)
-    return backtest_df, results_df
+    }.get(market, "default")
 
 
 def _print_final_recommendation(
@@ -1255,10 +1274,15 @@ def _print_final_recommendation(
     backtest_df,
 ):
     """Print final recommendation with position sizing."""
-    final_action = (
-        max(action_counts, key=action_counts.get) if action_counts else "HOLD"
-    )
-    decisions[best_strategy_name]["confidence"]
+    # Strict plurality: a tie (or all-error zero counts) means HOLD.
+    # max() broke ties by insertion order, recommending BUY on 2-2 ties.
+    final_action = "HOLD"
+    if action_counts:
+        max_votes = max(action_counts.values())
+        if max_votes > 0:
+            winners = [a for a, v in action_counts.items() if v == max_votes]
+            if len(winners) == 1:
+                final_action = winners[0]
 
     # Top3 Voting
     top3_strategies = results_df.head(3)
@@ -1285,7 +1309,12 @@ def _print_final_recommendation(
 
     print_stock_core_data(backtest_df, backtest_df.iloc[-len(backtest_df) :].copy())
 
-    if final_action != "HOLD":
+    if final_action == "SELL":
+        print_section(" FINAL RECOMMENDATION (MAJORITY VOTE)")
+        print("\n  Final Action: SELL — exit holdings (long-only system, no short entry).")
+        return
+
+    if final_action == "BUY":
         current_price = backtest_df["close"].iloc[-1]
         atr_value = (
             backtest_df["atr"].iloc[-1]
@@ -1303,9 +1332,10 @@ def _print_final_recommendation(
         print(f"  HOLD : {action_counts.get('HOLD', 0)} votes")
         print(f"  SELL : {action_counts.get('SELL', 0)} votes")
         print(f"\n  Final Action: {final_action} (majority)")
-        print(f"\n  Best Strategy by Score ({best_strategy_name}):")
-        print(f"    Score     : {decisions[best_strategy_name]['score']:.3f}")
-        print(f"    Return    : {decisions[best_strategy_name]['return']}")
+        if best_strategy_name and best_strategy_name in decisions:
+            print(f"\n  Best Strategy by Score ({best_strategy_name}):")
+            print(f"    Score     : {decisions[best_strategy_name]['score']:.3f}")
+            print(f"    Return    : {decisions[best_strategy_name]['return']}")
 
         for strategy in strategies:
             if (
@@ -1344,12 +1374,8 @@ def _print_final_recommendation(
         print(f"  Est. Cost     : ${suggested['estimated_cost']:,.2f}")
         sl_pct = abs((current_price - suggested["stop_loss"]) / current_price * 100)
         tp_pct = abs((suggested["take_profit"] - current_price) / current_price * 100)
-        if final_action == "BUY":
-            print(f"  Stop Loss    : ${suggested['stop_loss']:.2f} (-{sl_pct:.1f}%)")
-            print(f"  Take Profit   : ${suggested['take_profit']:.2f} (+{tp_pct:.1f}%)")
-        else:
-            print(f"  Stop Loss    : ${suggested['stop_loss']:.2f} (+{sl_pct:.1f}%)")
-            print(f"  Take Profit   : ${suggested['take_profit']:.2f} (-{tp_pct:.1f}%)")
+        print(f"  Stop Loss    : ${suggested['stop_loss']:.2f} (-{sl_pct:.1f}%)")
+        print(f"  Take Profit   : ${suggested['take_profit']:.2f} (+{tp_pct:.1f}%)")
     else:
         print_section(" FINAL RECOMMENDATION")
         print("\n  Action       : HOLD (no clear consensus)")
@@ -1369,7 +1395,7 @@ def _print_final_recommendation(
                 print(f"    Description: {strategy.description}")
                 break
 
-        if best_return_action != "HOLD":
+        if best_return_action == "BUY":
             current_price = backtest_df["close"].iloc[-1]
             atr_value = (
                 backtest_df["atr"].iloc[-1]
@@ -1392,20 +1418,12 @@ def _print_final_recommendation(
             tp_pct = abs(
                 (suggested["take_profit"] - current_price) / current_price * 100
             )
-            if best_return_action == "BUY":
-                print(
-                    f"  Stop Loss    : ${suggested['stop_loss']:.2f} (-{sl_pct:.1f}%)"
-                )
-                print(
-                    f"  Take Profit   : ${suggested['take_profit']:.2f} (+{tp_pct:.1f}%)"
-                )
-            else:
-                print(
-                    f"  Stop Loss    : ${suggested['stop_loss']:.2f} (+{sl_pct:.1f}%)"
-                )
-                print(
-                    f"  Take Profit   : ${suggested['take_profit']:.2f} (-{tp_pct:.1f}%)"
-                )
+            print(
+                f"  Stop Loss    : ${suggested['stop_loss']:.2f} (-{sl_pct:.1f}%)"
+            )
+            print(
+                f"  Take Profit   : ${suggested['take_profit']:.2f} (+{tp_pct:.1f}%)"
+            )
 
 
 def main():
@@ -1444,7 +1462,7 @@ def main():
         print(f"  Error fetching data: {e}")
         sys.exit(1)
 
-    _process_important_dates(features_df, market, args, config)
+    features_df, _ = _process_important_dates(features_df, market, args, config)
     _update_realtime_price(features_df, stock_code)
     model = _train_model(features_df, args, config)
     prediction_action, prediction_confidence, prediction_proba = _get_prediction(
@@ -1452,8 +1470,22 @@ def main():
     )
     print_feature_importance(model, top_n=10)
 
+    # ONE market key and ONE strategy set for backtest, decisions and the
+    # final vote. Previously the decision side always used "a_share" (the
+    # results frame has no "Market" column), so HK/US ML strategies were
+    # silently dropped from the vote and rolling models retrained 3 times.
+    market_key = _market_key(stock_info.market)
+    min_samples = config.get_section("model").get("strategy", {}).get("min_samples", 20)
+    strategies = get_market_strategies(
+        model=model,
+        market=market_key,
+        min_samples=min_samples,
+        require_bull_market_for_buy=True,
+    )
+    signals_cache: dict = {}
+
     backtest_df, results_df = _run_backtest_comparison(
-        features_df, args, config, stock_info, model
+        features_df, args, config, stock_info, model, strategies, signals_cache
     )
     if results_df is None:
         print("\n" + "=" * 60)
@@ -1461,7 +1493,6 @@ def main():
         print("=" * 60)
         return
 
-    min_samples = config.get_section("model").get("strategy", {}).get("min_samples", 20)
     (
         decisions,
         best_strategy_name,
@@ -1472,32 +1503,13 @@ def main():
         best_return_action,
         best_return_value,
     ) = print_all_strategy_decisions(
-        get_market_strategies(
-            model=model,
-            market=results_df.get("Market", ["a_share"])[0]
-            if "Market" in results_df.columns
-            else "a_share",
-            min_samples=min_samples,
-            require_bull_market_for_buy=True,
-        ),
+        strategies,
         results_df,
         backtest_df,
         features_df,
         model,
         min_samples,
-    )
-
-    strategies = get_market_strategies(
-        model=model,
-        market={
-            "a_share": "a_share",
-            "hk_share": "hk",
-            "hk": "hk",
-            "us_share": "us",
-            "us": "us",
-        }.get(stock_info.market, "default"),
-        min_samples=min_samples,
-        require_bull_market_for_buy=True,
+        signals_cache=signals_cache,
     )
 
     _print_final_recommendation(

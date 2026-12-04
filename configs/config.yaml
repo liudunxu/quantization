@@ -25,29 +25,20 @@ data:
 
 # Data provider configuration
 data_providers:
-  # Provider priority by market
+  # Provider priority by market (read by StockDataFetcher.fetch)
   priority:
     a_share: ['baostock', 'akshare', 'tushare', 'openbb', 'yfinance']
-    hk: ['openbb', 'yfinance', 'akshare', 'tushare']
-    us: ['openbb', 'yfinance']
-  
+    hk: ['yfinance', 'openbb', 'akshare', 'tushare']
+    us: ['yfinance', 'openbb']
+
   # Provider-specific settings
   baostock:
     adjustflag: "2"  # 1=backward adjusted, 2=forward adjusted, 3=no adjustment
-  
-  openbb:
-    default_provider: "yfinance"  # Default source within OpenBB
-  
-  # API Keys (use environment variables for security)
-  api_keys:
-    tushare: "${TUSHARE_TOKEN}"
-    openbb: "${OPENBB_API_KEY}"
+
+  # API keys come from environment variables directly (e.g. TUSHARE_TOKEN);
+  # there is no ${VAR} expansion in config values.
 
 features:
-  fundamental:
-    enabled: true
-    lookback_days: 30
-
   technical:
     enabled: true
     ma_periods: [5, 10, 20, 60]
@@ -58,30 +49,6 @@ features:
     bollinger_period: 20
     bollinger_std: 2
 
-  market:
-    enabled: true
-    # A股: 000001.SH (上证指数)
-    # 港股: ^HSI (恒生指数)
-    # 美股: ^GSPC (标普500)
-    indices:
-      a_share: "000001.SH"
-      hk_share: "^HSI"
-      us_share: "^GSPC"
-
-  industry:
-    enabled: true
-
-  sentiment:
-    enabled: true
-    # Data source for sentiment analysis
-    sources:
-      - akshare  # 东方财富新闻
-      - sina     # 新浪财经
-    # Cache duration in hours
-    cache_hours: 6
-    # Sentiment analysis method: 'keywords', 'snownlp', 'combined'
-    method: combined
-
 model:
   catboost:
     iterations: 500      # Increased for better convergence
@@ -90,55 +57,20 @@ model:
     l2_leaf_reg: 7        # Increased for more regularization
     random_seed: 42
     n_estimators: 5       # Increased ensemble size for better diversity
-  
-  # Market-specific model parameters
-  a_share:
-    iterations: 400
-    depth: 5
-    learning_rate: 0.02
-    l2_leaf_reg: 5
-    forward_days: 3       # Shorter prediction for A-share
-    threshold: 0.008      # Lower threshold for more signals
-    min_samples: 25
-    confidence_threshold: 0.30
-    trend_weight: 0.25
-    momentum_weight: 0.35
-    market_weight: 0.25
-  
-  hk:
-    iterations: 450
-    depth: 5
-    learning_rate: 0.02
-    l2_leaf_reg: 6
-    forward_days: 5
-    threshold: 0.01
-    min_samples: 30
-    confidence_threshold: 0.35
-    trend_weight: 0.30
-    momentum_weight: 0.30
-    market_weight: 0.20
-  
-  us:
-    iterations: 500
-    depth: 6
-    learning_rate: 0.015
-    l2_leaf_reg: 7
-    forward_days: 5
-    threshold: 0.012      # Higher threshold for US
-    min_samples: 35
-    confidence_threshold: 0.35
-    trend_weight: 0.35    # Higher trend weight for US
-    momentum_weight: 0.25
-    market_weight: 0.20
-  
+
+  # Canonical label/training config — used by BOTH decide.py and
+  # predict.py/scan.py (single decision path). The former per-market
+  # model.a_share/hk/us sections were never read by any code and removed.
   training:
     forward_days: 5
     threshold: 0.01
     use_composite_labels: true
-    trend_weight: 0.30
-    momentum_weight: 0.30
-    market_weight: 0.20
-  
+    # Future return is the required, dominant condition (60% weight);
+    # indicators can only veto, never initiate a label.
+    trend_weight: 0.15
+    momentum_weight: 0.15
+    market_weight: 0.10
+
   strategy:
     min_samples: 30
     confidence_threshold: 0.30
@@ -147,6 +79,7 @@ backtest:
   initial_cash: 100000
   commission: 0.001
   slippage: 0.001
+  sell_tax_a_share: 0.0005  # A股卖出印花税 0.05%（2023-08 起）
   max_drawdown_threshold: 0.20  # 20% max drawdown - force sell and stop trading
 
 # Cache configuration

@@ -554,10 +554,13 @@ class ImportantDatesManager:
 
         for date_str, description, event_type in fomc_meetings:
             meeting_dt = datetime.strptime(date_str, "%Y-%m-%d")
-            if start_dt <= meeting_dt <= end_dt:
+            # Listed dates are meeting START dates; FOMC meetings run two
+            # days and the rate decision is announced on day 2.
+            decision_dt = meeting_dt + timedelta(days=1)
+            if start_dt <= decision_dt <= end_dt:
                 events.append(
                     {
-                        "date": date_str,
+                        "date": decision_dt.strftime("%Y-%m-%d"),
                         "market": "us",
                         "event_type": event_type,
                         "description": description,
@@ -585,48 +588,41 @@ class ImportantDatesManager:
         if market not in ("a_share", "global", "hk"):
             return events
 
-        # Recurring important China events
-        china_events = [
-            # Two Sessions (两会) - typically early March
-            (f"{start_dt.year}-03-05", "全国两会开幕", "policy"),
-            (f"{start_dt.year}-03-05", "全国两会开幕", "policy"),
-            # Central Economic Work Conference - typically December
-            (f"{start_dt.year}-12-15", "中央经济工作会议", "policy"),
-            # Politburo meetings - typically end of each month
-            (f"{start_dt.year}-04-30", "政治局会议", "policy"),
-            (f"{start_dt.year}-07-31", "政治局会议", "policy"),
-            (f"{start_dt.year}-10-31", "政治局会议", "policy"),
+        # Recurring important China events, generated for EVERY year in the
+        # range (previously only start_dt.year, missing later years).
+        for year in range(start_dt.year, end_dt.year + 1):
+            china_events = [
+                # Two Sessions (两会) - typically early March
+                (f"{year}-03-05", "全国两会开幕", "policy"),
+                # Central Economic Work Conference - typically December
+                (f"{year}-12-15", "中央经济工作会议", "policy"),
+                # Politburo meetings - typically end of each month
+                (f"{year}-04-30", "政治局会议", "policy"),
+                (f"{year}-07-31", "政治局会议", "policy"),
+                (f"{year}-10-31", "政治局会议", "policy"),
+            ]
             # LPR announcements - 20th of each month
-            (f"{start_dt.year}-01-20", "LPR利率决议", "rate_decision"),
-            (f"{start_dt.year}-02-20", "LPR利率决议", "rate_decision"),
-            (f"{start_dt.year}-03-20", "LPR利率决议", "rate_decision"),
-            (f"{start_dt.year}-04-20", "LPR利率决议", "rate_decision"),
-            (f"{start_dt.year}-05-20", "LPR利率决议", "rate_decision"),
-            (f"{start_dt.year}-06-20", "LPR利率决议", "rate_decision"),
-            (f"{start_dt.year}-07-20", "LPR利率决议", "rate_decision"),
-            (f"{start_dt.year}-08-20", "LPR利率决议", "rate_decision"),
-            (f"{start_dt.year}-09-20", "LPR利率决议", "rate_decision"),
-            (f"{start_dt.year}-10-20", "LPR利率决议", "rate_decision"),
-            (f"{start_dt.year}-11-20", "LPR利率决议", "rate_decision"),
-            (f"{start_dt.year}-12-20", "LPR利率决议", "rate_decision"),
-        ]
+            china_events += [
+                (f"{year}-{month:02d}-20", "LPR利率决议", "rate_decision")
+                for month in range(1, 13)
+            ]
 
-        for date_str, description, event_type in china_events:
-            try:
-                event_dt = datetime.strptime(date_str, "%Y-%m-%d")
-                if start_dt <= event_dt <= end_dt:
-                    events.append(
-                        {
-                            "date": date_str,
-                            "market": "a_share",
-                            "event_type": event_type,
-                            "description": description,
-                            "impact_level": "high",
-                            "source": "china_calendar",
-                        }
-                    )
-            except ValueError:
-                continue
+            for date_str, description, event_type in china_events:
+                try:
+                    event_dt = datetime.strptime(date_str, "%Y-%m-%d")
+                    if start_dt <= event_dt <= end_dt:
+                        events.append(
+                            {
+                                "date": date_str,
+                                "market": "a_share",
+                                "event_type": event_type,
+                                "description": description,
+                                "impact_level": "high",
+                                "source": "china_calendar",
+                            }
+                        )
+                except ValueError:
+                    continue
 
         return events
 
@@ -696,10 +692,9 @@ class ImportantDatesManager:
             for year in range(start_dt.year, end_dt.year + 1):
                 for month in range(1, 13):
                     first_day = datetime(year, month, 1)
-                    # Find first Friday
+                    # Find first Friday. When the 1st IS Friday, offset 0 is
+                    # correct; forcing 7 skipped to the second Friday.
                     days_until_friday = (4 - first_day.weekday()) % 7
-                    if days_until_friday == 0:
-                        days_until_friday = 7
                     first_friday = first_day + timedelta(days=days_until_friday)
                     nfp_date = first_friday.strftime("%Y-%m-%d")
                     nfp_dt = datetime.strptime(nfp_date, "%Y-%m-%d")
@@ -877,6 +872,7 @@ class ImportantDatesManager:
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
         auto_detect: bool = True,
+        threshold_std: float = 2.0,
     ) -> List[str]:
         """Get important dates from database, with optional auto-detection.
 
@@ -886,6 +882,7 @@ class ImportantDatesManager:
             start_date: Start date filter
             end_date: End date filter
             auto_detect: Whether to auto-detect if no dates found
+            threshold_std: Std multiplier for extreme-volatility detection
 
         Returns:
             List of date strings to exclude
@@ -902,7 +899,9 @@ class ImportantDatesManager:
             logger.info(
                 f"No dates in database, auto-detecting high volatility dates for {market}"
             )
-            dates = self.detect_high_volatility_dates(df, market)
+            dates = self.detect_high_volatility_dates(
+                df, market, threshold_std=threshold_std
+            )
             return dates
 
         return []

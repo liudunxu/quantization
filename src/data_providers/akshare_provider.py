@@ -54,8 +54,8 @@ class AKShareProvider(BaseDataProvider):
         elif stock_code.endswith(".SZ"):
             return code, "sz"
         elif stock_code.endswith(".HK"):
-            # Remove leading zeros from HK stock codes
-            return code.lstrip("0") or "0", "hk"
+            # akshare expects 5-digit zero-padded HK codes (0700.HK -> 00700)
+            return code.zfill(5), "hk"
         return code, None
 
     def fetch(
@@ -87,13 +87,13 @@ class AKShareProvider(BaseDataProvider):
         for attempt in range(retry_count):
             try:
                 if exchange == "hk":
-                    # HK stock
+                    # HK stock (qfq: consistent with A-share adjustment)
                     df = akshare_lib.stock_hk_hist(
                         symbol=symbol,
                         period="daily",
                         start_date=start_date,
                         end_date=end_date,
-                        adjust="",
+                        adjust="qfq",
                     )
                 else:
                     # A-share
@@ -143,6 +143,12 @@ class AKShareProvider(BaseDataProvider):
 
                 # Convert date to datetime
                 df["date"] = pd.to_datetime(df["date"])
+
+                # A-share 成交量 is in lots of 100 shares; baostock reports
+                # shares. Normalize to shares so provider fallbacks and
+                # incremental cache merges don't mix units (100x jumps).
+                if exchange != "hk":
+                    df["volume"] = pd.to_numeric(df["volume"], errors="coerce") * 100
 
                 # Sort by date and take last N days
                 df = df.sort_values("date").tail(days)

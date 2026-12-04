@@ -42,7 +42,9 @@ DEFAULT_WATCHLIST = "stocks.txt"
 
 
 def load_watchlist(path: str = DEFAULT_WATCHLIST) -> List[str]:
-    """Load stock codes from watchlist file."""
+    """Load stock codes from watchlist file (canonical form)."""
+    from scripts.prediction_strategies import normalize_stock_code
+
     watchlist_path = project_root / path
     if not watchlist_path.exists():
         logger.warning(f"Watchlist not found: {watchlist_path}")
@@ -52,7 +54,9 @@ def load_watchlist(path: str = DEFAULT_WATCHLIST) -> List[str]:
         for line in f:
             line = line.strip()
             if line and not line.startswith("#"):
-                codes.append(line.upper())
+                # stocks.txt uses 00700.HK while names/strategies/positions
+                # use 0700.HK; normalize so lookups and matching work.
+                codes.append(normalize_stock_code(line))
     return codes
 
 
@@ -77,6 +81,7 @@ def scan_stocks(
     fast_mode: bool = True,
     min_confidence: float = 0.65,
     direction: Optional[str] = None,
+    slow: bool = False,
 ) -> List[Dict]:
     """Run prediction on each stock and collect results.
 
@@ -85,6 +90,8 @@ def scan_stocks(
         fast_mode: Use fast mode (skip training, use cached models)
         min_confidence: Minimum confidence threshold
         direction: Filter by direction ('up', 'down', or None for all)
+        slow: Re-train models (--slow). Previously skip_training was always
+            True, so --slow never actually retrained.
 
     Returns:
         List of scan result dicts sorted by confidence descending
@@ -102,7 +109,7 @@ def scan_stocks(
             pred = run_prediction(
                 code=code,
                 fast_mode=fast_mode,
-                skip_training=True,
+                skip_training=not slow,
                 skip_eval=True,
                 skip_realtime=True,
             )
@@ -232,6 +239,7 @@ def main():
         fast_mode=not args.slow,
         min_confidence=args.min_confidence,
         direction=args.direction,
+        slow=args.slow,
     )
 
     results = results[:args.top]

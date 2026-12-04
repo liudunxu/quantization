@@ -242,9 +242,10 @@ class SentimentProvider(BaseDataProvider):
         Returns:
             DataFrame with columns: date, sentiment_score, news_count, title, source
         """
-        # Check cache
-        if stock_code in self._news_cache:
-            cache_time, cached_df = self._news_cache[stock_code]
+        # Check cache (keyed by params too: days/use_snownlp change the frame)
+        cache_key = (stock_code, days, use_snownlp)
+        if cache_key in self._news_cache:
+            cache_time, cached_df = self._news_cache[cache_key]
             if datetime.now() - cache_time < self._cache_duration:
                 return cached_df
 
@@ -291,27 +292,13 @@ class SentimentProvider(BaseDataProvider):
             )
             daily_sentiment = daily_sentiment.rename(columns={"title": "news_count"})
 
-            # 添加到完整日期范围
+            # 添加到完整日期范围。没有当日新闻的历史日期保持 0/中性：
+            # 之前用"今天的新闻情绪×衰减"回填所有历史日期，等于把未来
+            # 信息泄漏进训练数据（look-ahead bias）。
             result = pd.DataFrame({"date": dates})
             result = result.merge(daily_sentiment, on="date", how="left")
             result["sentiment_score"] = result["sentiment_score"].fillna(0.0)
             result["news_count"] = result["news_count"].fillna(0).astype(int)
-
-            # 如果只有今天的新闻，使用今天的平均情绪填充所有日期
-            # 这是因为财新新闻不提供历史新闻的日期
-            if (
-                result["sentiment_score"].sum() != 0
-                and result[result["sentiment_score"] != 0].shape[0] <= 1
-            ):
-                avg_sentiment = result[result["sentiment_score"] != 0][
-                    "sentiment_score"
-                ].mean()
-                result["news_count"].sum()
-                # 使用衰减的历史情绪 (今天是100%，昨天是80%，前天是60%...)
-                for i, row in result.iterrows():
-                    days_ago = result.index[-1] - i
-                    decay = max(0.5 ** (days_ago / 7), 0.1)  # 每周衰减50%
-                    result.loc[i, "sentiment_score"] = avg_sentiment * decay
 
             # 添加标题和来源 (使用最近的新闻)
             if not news_df.empty:
@@ -326,7 +313,7 @@ class SentimentProvider(BaseDataProvider):
                 result["source"] = "none"
 
         # Cache the result
-        self._news_cache[stock_code] = (datetime.now(), result)
+        self._news_cache[cache_key] = (datetime.now(), result)
 
         logger.info(
             f"[{self.name}] Fetched sentiment for {stock_code}: {len(result)} days, avg_score={result['sentiment_score'].mean():.3f}"
@@ -442,7 +429,8 @@ class SentimentProvider(BaseDataProvider):
             )
 
         # Fill NaN values
-        features = features.fillna(0)
+        # pct_change() yields inf when the previous count is 0
+        features = features.replace([np.inf, -np.inf], np.nan).fillna(0)
 
         return features
 

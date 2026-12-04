@@ -1,19 +1,18 @@
 """Unit tests for enhanced sentiment analysis module."""
 
+import sys
 import unittest
 from pathlib import Path
-import pandas as pd
-import numpy as np
 
-import sys
+import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.features.enhanced_sentiment import (
-    NewsSentimentAnalyzer,
-    SocialMediaAnalyzer,
-    SearchTrendAnalyzer,
     CombinedSentiment,
+    NewsSentimentAnalyzer,
+    SearchTrendAnalyzer,
+    SocialMediaAnalyzer,
 )
 
 
@@ -121,9 +120,9 @@ class TestSocialMediaAnalyzer(unittest.TestCase):
     def test_reddit_sentiment(self):
         """Test Reddit sentiment analysis."""
         posts = [
-            f"$AAPL is bullish, strong earnings beat!",
-            f"Buying more $AAPL, upgrade to outperform",
-            f"$AAPL crash coming, downgrade to sell",
+            "$AAPL is bullish, strong earnings beat!",
+            "Buying more $AAPL, upgrade to outperform",
+            "$AAPL crash coming, downgrade to sell",
         ]
         result = self.analyzer.analyze_reddit_sentiment("AAPL", posts)
 

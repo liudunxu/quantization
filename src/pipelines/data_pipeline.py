@@ -62,12 +62,15 @@ class DataPipeline:
         self,
         df: pd.DataFrame,
         backtest_days: int = 30,
+        purge_days: int = 0,
     ) -> Tuple[pd.DataFrame, pd.DataFrame]:
         """划分训练集和评估集
 
         Args:
             df: 完整数据
             backtest_days: 评估集天数
+            purge_days: 训练/评估之间剔除的天数（= forward_days，
+                否则训练尾部行的标签会看到评估期价格）
 
         Returns:
             (train_df, eval_df) 元组
@@ -76,7 +79,10 @@ class DataPipeline:
             logger.warning("Data too short for splitting, using all for training")
             return df, pd.DataFrame()
 
-        train_df = df.iloc[:-backtest_days]
+        train_end = len(df) - backtest_days - purge_days
+        if train_end < 50:
+            train_end = len(df) - backtest_days
+        train_df = df.iloc[:train_end]
         eval_df = df.iloc[-backtest_days:]
 
         logger.info(f"Split: train={len(train_df)}, eval={len(eval_df)}")

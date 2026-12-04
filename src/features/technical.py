@@ -60,69 +60,45 @@ class TechnicalFeatures(BaseFeatureExtractor):
         latest_date = cached_raw["date"].max()
         today = pd.Timestamp.today().normalize()
 
-        # Check if we need new data (cache is from a previous trading day)
-        needs_new_data = latest_date.date() < today.date()
-
-        # Check if we need more historical data
+        # Re-fetch when the cached last bar is today or older: an intraday
+        # snapshot must not be served as the final close after market close.
+        # drop_duplicates(keep="last") below lets the fresh bar win.
+        needs_new_data = latest_date.date() <= today.date()
         cached_count = len(cached_raw)
         needs_more_history = cached_count < days
 
         if not needs_new_data and not needs_more_history:
-            # Cache is up to date and has enough data
             return cached_raw.tail(days).reset_index(drop=True)
 
-        if needs_new_data:
-            # Fetch only the missing days since last cache date
-            # Add extra days to account for weekends/holidays
+        # One fetch path for both cases. When more history is needed the
+        # window must cover `days`, not just the missing recent days.
+        if needs_more_history:
+            fetch_days = days + 20  # buffer for weekends/holidays
+            logger.info(
+                f"Fetching more history: cached={cached_count}, need={days}, "
+                f"fetching {fetch_days} days"
+            )
+        else:
             missing_days = (today - latest_date).days + 5
-            fetch_days = max(missing_days, 10)  # At least 10 days
-
+            fetch_days = max(missing_days, 10)
             logger.info(
                 f"Incremental fetch: latest={latest_date.date()}, fetching {fetch_days} days"
             )
 
-            new_data = fetch_stock_data(stock_code, days=fetch_days)
-            if new_data.empty:
-                # Failed to fetch new data, return cached data
-                return cached_raw.tail(days).reset_index(drop=True)
-
-            # Merge new data with cached data
-            new_data["date"] = pd.to_datetime(new_data["date"])
-            combined = pd.concat([cached_raw, new_data], ignore_index=True)
-            combined = combined.drop_duplicates(subset=["date"], keep="last")
-            combined = combined.sort_values("date").reset_index(drop=True)
-
-            # Update cache
-            self.cache.set(stock_code, "raw_price_data", combined)
-
-            return combined.tail(days).reset_index(drop=True)
-
-        elif needs_more_history:
-            # Need more historical data, fetch additional days
-            extra_days = days - cached_count + 10  # Add buffer
-            logger.info(
-                f"Fetching more history: cached={cached_count}, need={days}, fetching {extra_days} days"
+        new_data = fetch_stock_data(stock_code, days=fetch_days)
+        if new_data.empty:
+            logger.warning(
+                f"[{stock_code}] fetch failed; serving cached data ending {latest_date.date()}"
             )
+            return cached_raw.tail(days).reset_index(drop=True)
 
-            # Fetch from an earlier start date
-            total_fetch_days = days + 20  # Add buffer
-            full_data = fetch_stock_data(stock_code, days=total_fetch_days)
+        new_data["date"] = pd.to_datetime(new_data["date"])
+        combined = pd.concat([cached_raw, new_data], ignore_index=True)
+        combined = combined.drop_duplicates(subset=["date"], keep="last")
+        combined = combined.sort_values("date").reset_index(drop=True)
 
-            if full_data.empty:
-                return cached_raw.tail(days).reset_index(drop=True)
-
-            # Merge with cached data
-            full_data["date"] = pd.to_datetime(full_data["date"])
-            combined = pd.concat([cached_raw, full_data], ignore_index=True)
-            combined = combined.drop_duplicates(subset=["date"], keep="last")
-            combined = combined.sort_values("date").reset_index(drop=True)
-
-            # Update cache
-            self.cache.set(stock_code, "raw_price_data", combined)
-
-            return combined.tail(days).reset_index(drop=True)
-
-        return cached_raw.tail(days).reset_index(drop=True)
+        self.cache.set(stock_code, "raw_price_data", combined)
+        return combined.tail(days).reset_index(drop=True)
 
     def extract(self, stock_code: str, **kwargs) -> pd.DataFrame:
         """Extract technical features for a stock."""
@@ -576,15 +552,23 @@ class TechnicalFeatures(BaseFeatureExtractor):
         )
         df["near_box_bottom"] = (df["distance_to_support"] <= 5).astype(int)
         df["near_box_top"] = (df["distance_to_resistance"] <= 5).astype(int)
-        box_middle = (df["close"] > df["box_bottom"] + df["box_width_pct"] / 3) & (
-            df["close"] < df["box_top"] - df["box_width_pct"] / 3
+        # box_width_pct is a percentage; the middle band needs price units
+        box_third = (df["box_top"] - df["box_bottom"]) / 3
+        box_middle = (df["close"] > df["box_bottom"] + box_third) & (
+            df["close"] < df["box_top"] - box_third
         )
         df["in_box_middle"] = box_middle.astype(int)
 
     def _add_breakout_features(self, df: pd.DataFrame) -> None:
-        """Add breakout features."""
-        df["breakout_up"] = (df["close"] > df["box_top"]).astype(int)
-        df["breakout_down"] = (df["close"] < df["box_bottom"]).astype(int)
+        """Add breakout features.
+
+        The box must exclude today's close: close > rolling-max-including-today
+        is never true, which made breakout_up/down permanently zero.
+        """
+        prior_box_top = df["box_top"].shift(1)
+        prior_box_bottom = df["box_bottom"].shift(1)
+        df["breakout_up"] = (df["close"] > prior_box_top).astype(int)
+        df["breakout_down"] = (df["close"] < prior_box_bottom).astype(int)
         df["breakout_volume_confirm"] = (
             (df["breakout_up"] | df["breakout_down"]) & (df["volume_ratio"] > 2.0)
         ).astype(int)
@@ -595,7 +579,8 @@ class TechnicalFeatures(BaseFeatureExtractor):
         df["ma_convergence"] = 1 - ma_ratios
         atr_pct = df["atr"] / df["close"] * 100
         df["atr_shrinking"] = (atr_pct < atr_pct.rolling(60).quantile(0.2)).astype(int)
-        vol_level = df["volatility_20d"].rank(pct=True)
+        # Rolling percentile (past-only); full-sample rank leaks the future
+        vol_level = df["volatility_20d"].rolling(252, min_periods=60).rank(pct=True)
         df["low_volatility_flag"] = (vol_level < 0.2).astype(int)
 
     def _add_composite_signals(self, df: pd.DataFrame) -> None:
@@ -614,7 +599,7 @@ class TechnicalFeatures(BaseFeatureExtractor):
             | (df["breakout_down"] == 1)
         ).astype(int)
         df["signal_hold"] = (df["in_box_middle"] == 1).astype(int)
-        vol_pct = df["volatility_20d"].rank(pct=True)
+        vol_pct = df["volatility_20d"].rolling(252, min_periods=60).rank(pct=True)
         df["risk_level"] = pd.cut(
             vol_pct, bins=[0, 0.33, 0.66, 1.0], labels=[0, 1, 2]
         ).astype(float)
@@ -657,22 +642,10 @@ class TechnicalFeatures(BaseFeatureExtractor):
             )
 
     def _add_dmi(self, df: pd.DataFrame) -> None:
-        """Add DMI features (consolidated with ADX)."""
-        # Reuse ADX calculation already present; only add DMI-specific columns
-        plus_di = df["adx_plus_di"] if "adx_plus_di" in df.columns else None
-        minus_di = df["adx_minus_di"] if "adx_minus_di" in df.columns else None
-
-        if plus_di is None or minus_di is None:
-            high_diff = df["high"].diff()
-            low_diff = -df["low"].diff()
-            plus_dm_val = high_diff.where((high_diff > low_diff) & (high_diff > 0), 0)
-            minus_dm_val = low_diff.where((low_diff > high_diff) & (low_diff > 0), 0)
-            smooth_plus_dm = plus_dm_val.rolling(window=14).mean()
-            smooth_minus_dm = minus_dm_val.rolling(window=14).mean()
-            atr_14 = df["atr"]
-            plus_di = 100 * smooth_plus_dm / (atr_14 + 1e-8)
-            minus_di = 100 * smooth_minus_dm / (atr_14 + 1e-8)
-
+        """Add DMI features. _add_adx always runs first and computes the DI
+        values, so reuse them instead of recomputing."""
+        plus_di = df["adx_plus_di"]
+        minus_di = df["adx_minus_di"]
         df["dmi_plus_di"] = plus_di
         df["dmi_minus_di"] = minus_di
         df["dmi_di_diff"] = plus_di - minus_di
@@ -733,14 +706,8 @@ class TechnicalFeatures(BaseFeatureExtractor):
         if "adx" in df.columns and "volume_ratio" in df.columns:
             new_cols["adx_volume_interaction"] = df["adx"] * df["volume_ratio"]
 
-        if "bb_pct" in df.columns and "momentum_5" in df.columns:
-            new_cols["bb_momentum_interaction"] = df["bb_pct"] * df["momentum_5"]
-
         if "stoch_k" in df.columns and "volume_ratio" in df.columns:
             new_cols["stoch_volume_interaction"] = df["stoch_k"] * df["volume_ratio"]
-
-        if "mfi" in df.columns and "atr_ratio" in df.columns:
-            new_cols["mfi_atr_interaction"] = df["mfi"] * df["atr_ratio"]
 
         if "cci" in df.columns and "volume_change" in df.columns:
             new_cols["cci_volume_interaction"] = df["cci"] * df["volume_change"]
@@ -750,9 +717,14 @@ class TechnicalFeatures(BaseFeatureExtractor):
                 df[name] = values
 
     def _clean_and_fill(self, df: pd.DataFrame) -> None:
-        """Fill NaN values and handle outliers with improved strategy."""
+        """Fill NaNs and clip outliers using PAST-ONLY information.
+
+        No bfill and no full-sample quantiles: both leak future values into
+        historical rows and inflate backtest performance. Leading warm-up
+        NaNs stay NaN (CatBoost handles them natively).
+        """
+        df.replace([np.inf, -np.inf], np.nan, inplace=True)
         df.ffill(inplace=True)
-        df.bfill(inplace=True)
 
         skip_cols = {
             "date",
@@ -782,23 +754,10 @@ class TechnicalFeatures(BaseFeatureExtractor):
             if c not in skip_cols
         ]
 
-        if numeric_cols:
-            clipped = df[numeric_cols].clip(
-                lower=df[numeric_cols].quantile(0.01),
-                upper=df[numeric_cols].quantile(0.99),
-                axis=1,
-            )
-            df[numeric_cols] = clipped
-
-        df.replace([np.inf, -np.inf], np.nan, inplace=True)
-
-        df.ffill(inplace=True)
-        df.bfill(inplace=True)
-
-        remaining_na = df[numeric_cols].isna()
-        if remaining_na.any().any():
-            medians = df[numeric_cols].median()
-            df[numeric_cols] = df[numeric_cols].fillna(medians)
-            still_na = df[numeric_cols].isna()
-            if still_na.any().any():
-                df[numeric_cols] = df[numeric_cols].fillna(0)
+        # Clip each column to its own expanding (past-only) 1%/99% quantiles,
+        # shifted one day so the current row is not clipped by itself.
+        for col in numeric_cols:
+            s = df[col]
+            lower = s.expanding(min_periods=60).quantile(0.01).shift(1)
+            upper = s.expanding(min_periods=60).quantile(0.99).shift(1)
+            df[col] = s.clip(lower=lower, upper=upper)

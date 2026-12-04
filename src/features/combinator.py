@@ -1,6 +1,7 @@
 """Feature combinator that merges all features."""
 
 import gc
+import logging
 from typing import Any, Dict, Optional
 
 import pandas as pd
@@ -16,6 +17,18 @@ from .sentiment import SentimentFeatures
 from .southbound_flow import SouthboundFlowFeatures
 from .technical import TechnicalFeatures
 from .us_market_sentiment import USMarketSentimentFeatures
+
+logger = logging.getLogger(__name__)
+
+
+def _normalize_dates(frame: pd.DataFrame) -> pd.DataFrame:
+    """Make the date column tz-naive midnight so frames from different
+    providers (yfinance tz-aware vs akshare naive) can merge."""
+    frame = frame.copy()
+    frame["date"] = (
+        pd.to_datetime(frame["date"]).dt.tz_localize(None).dt.normalize()
+    )
+    return frame
 
 
 class FeatureCombinator:
@@ -126,75 +139,36 @@ class FeatureCombinator:
             return pd.DataFrame()
 
         # Start with technical features
-        combined = features["technical"].copy()
+        combined = _normalize_dates(features["technical"])
 
-        # Build list of DataFrames to merge (memory efficient: select only needed columns first)
-        merge_frames = []
-
-        if "market" in features and not features["market"].empty:
-            market_cols = [
-                c for c in features["market"].columns if c not in ["stock_code", "date"]
-            ]
-            merge_frames.append(features["market"][["date"] + market_cols].copy())
-
-        if "industry" in features and not features["industry"].empty:
-            industry_cols = [
-                c
-                for c in features["industry"].columns
-                if c not in ["stock_code", "date", "sector", "industry"]
-            ]
-            merge_frames.append(features["industry"][["date"] + industry_cols].copy())
-
-        if "money_flow" in features and not features["money_flow"].empty:
-            mf_cols = [
-                c
-                for c in features["money_flow"].columns
-                if c not in ["stock_code", "date"]
-            ]
-            merge_frames.append(features["money_flow"][["date"] + mf_cols].copy())
-
-        if "sentiment" in features and not features["sentiment"].empty:
-            sentiment_cols = [
-                c
-                for c in features["sentiment"].columns
-                if c not in ["stock_code", "date"]
-            ]
-            merge_frames.append(features["sentiment"][["date"] + sentiment_cols].copy())
-
-        if (
-            "us_market_sentiment" in features
-            and not features["us_market_sentiment"].empty
-        ):
-            us_sent_cols = [
-                c
-                for c in features["us_market_sentiment"].columns
-                if c not in ["stock_code", "date"]
-            ]
-            merge_frames.append(
-                features["us_market_sentiment"][["date"] + us_sent_cols].copy()
-            )
-
-        # Batch merge all time-series features at once
-        suffixes = ["", "_market", "_industry", "_mf", "_sentiment", "_us_sentiment"]
-        for i, frame in enumerate(merge_frames):
-            suffix = suffixes[i] if i < len(suffixes) else f"_f{i}"
+        # Merge time-series frames. Suffix is bound to the feature TYPE, not
+        # the list position (a missing frame used to shift every suffix).
+        merge_specs = [
+            ("market", "_market", ["stock_code", "date"]),
+            ("industry", "_industry", ["stock_code", "date", "sector", "industry"]),
+            ("money_flow", "_mf", ["stock_code", "date"]),
+            ("sentiment", "_sentiment", ["stock_code", "date"]),
+            ("us_market_sentiment", "_us_sentiment", ["stock_code", "date"]),
+            ("alpha", "_alpha", ["stock_code", "date"]),
+            ("southbound_flow", "_sb", ["stock_code", "date"]),
+            ("company_events", "_events", ["stock_code", "date"]),
+        ]
+        for name, suffix, exclude in merge_specs:
+            frame = features.get(name)
+            if frame is None or frame.empty or "date" not in frame.columns:
+                continue
+            cols = [c for c in frame.columns if c not in exclude]
+            frame = _normalize_dates(frame[["date"] + cols])
             combined = combined.merge(
                 frame, on="date", how="left", suffixes=("", suffix)
             )
 
-        # Clean up merge frames to free memory
-        del merge_frames
         gc.collect()
 
-        # Merge fundamental features (broadcast to all rows)
-        if "fundamental" in features and not features["fundamental"].empty:
-            fund_cols = [
-                c
-                for c in features["fundamental"].columns
-                if c not in ["stock_code", "date"]
-            ]
-            for col in fund_cols:
-                combined[col] = features["fundamental"][col].iloc[0]
+        # NOTE: fundamental features are a TODAY snapshot (PE/ROE/growth...).
+        # Broadcasting them onto historical rows is look-ahead bias, so they
+        # are excluded from the training frame. get_latest_features() still
+        # exposes them for display/live use.
 
         # Add sector and industry if available
         if "industry" in features and not features["industry"].empty:
@@ -206,24 +180,29 @@ class FeatureCombinator:
         gc.collect()
 
         # ========== Relative performance features (相对表现) ==========
-        # Stock vs market (Alpha)
+        # Stock vs market (Alpha). Only subtract index/sector momentum when
+        # the column actually exists (defaulting to 0 silently redefined
+        # alpha as raw momentum).
         if "returns" in combined.columns and "index_returns" in combined.columns:
             combined["alpha"] = combined["returns"] - combined["index_returns"]
-            combined["alpha_5d"] = combined["momentum_5"] - combined.get(
-                "index_momentum_5", 0
-            )
-            combined["alpha_10d"] = combined["momentum_10"] - combined.get(
-                "index_momentum_10", 0
-            )
+            if "index_momentum_5" in combined.columns:
+                combined["alpha_5d"] = (
+                    combined["momentum_5"] - combined["index_momentum_5"]
+                )
+            if "index_momentum_10" in combined.columns:
+                combined["alpha_10d"] = (
+                    combined["momentum_10"] - combined["index_momentum_10"]
+                )
 
         # Stock vs sector
         if "returns" in combined.columns and "sector_returns" in combined.columns:
             combined["sector_relative"] = (
                 combined["returns"] - combined["sector_returns"]
             )
-            combined["sector_relative_5d"] = combined["momentum_5"] - combined.get(
-                "sector_momentum_5", 0
-            )
+            if "sector_momentum_5" in combined.columns:
+                combined["sector_relative_5d"] = (
+                    combined["momentum_5"] - combined["sector_momentum_5"]
+                )
 
         # Market correlation (rolling)
         if "returns" in combined.columns and "index_returns" in combined.columns:
@@ -234,14 +213,14 @@ class FeatureCombinator:
                 combined["returns"].rolling(window=10).corr(combined["index_returns"])
             )
 
-        # Beta (stock volatility vs market)
+        # Beta = cov(stock, market) / var(market)  (dividing by std is not beta)
         if "returns" in combined.columns and "index_returns" in combined.columns:
             combined["beta_5"] = combined["returns"].rolling(window=5).cov(
                 combined["index_returns"]
-            ) / (combined["index_returns"].rolling(window=5).std() + 1e-8)
+            ) / (combined["index_returns"].rolling(window=5).var() + 1e-8)
             combined["beta_20"] = combined["returns"].rolling(window=20).cov(
                 combined["index_returns"]
-            ) / (combined["index_returns"].rolling(window=20).std() + 1e-8)
+            ) / (combined["index_returns"].rolling(window=20).var() + 1e-8)
 
         # Volume vs market volume
         if (
@@ -277,7 +256,7 @@ class FeatureCombinator:
                     new_columns.append(col)
             else:
                 new_columns.append(col)
-        
+
         # Handle duplicate column names by adding suffix
         seen = {}
         final_columns = []
@@ -288,7 +267,7 @@ class FeatureCombinator:
             else:
                 seen[col] = 0
                 final_columns.append(col)
-        
+
         combined.columns = final_columns
 
         return combined

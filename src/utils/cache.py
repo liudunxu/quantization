@@ -19,7 +19,7 @@ class SQLiteFeatureCache:
     """SQLite-based feature cache with fine-grained control."""
 
     # Default cache expiration in hours (24 hours = 1 day)
-    DEFAULT_TTL_HOURS = 14 * 24  # 14 days
+    DEFAULT_TTL_HOURS = 24
 
     def __init__(self, cache_dir: str = "cache", ttl_hours: Optional[int] = None):
         """Initialize FeatureCache."""
@@ -1003,16 +1003,19 @@ def get_cache(cache_dir: str = "cache") -> Any:
     """
     global _cache
     if _cache is None:
+        from .config import get_config
+
+        ttl_hours = get_config().get_section("cache").get("ttl_hours", 24)
         redis_url = os.environ.get("UPSTASH_REDIS_REST_URL", "")
         redis_token = os.environ.get("UPSTASH_REDIS_REST_TOKEN", "")
 
         if redis_url and redis_token:
             redis_cache = RedisFeatureCache(url=redis_url, token=redis_token)
-            sqlite_cache = SQLiteFeatureCache(cache_dir)
+            sqlite_cache = SQLiteFeatureCache(cache_dir, ttl_hours=ttl_hours)
             _cache = HybridCache(redis_cache, sqlite_cache)
             logger.info("Using hybrid cache (Redis + SQLite)")
         else:
-            _cache = SQLiteFeatureCache(cache_dir)
+            _cache = SQLiteFeatureCache(cache_dir, ttl_hours=ttl_hours)
             logger.info(
                 "Using SQLite cache (set UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN to enable Redis)"
             )

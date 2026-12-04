@@ -139,8 +139,8 @@ class MoneyFlowFeatures(BaseFeatureExtractor):
                 result["main_net_flow"].rolling(window=10).std()
             )
 
-            # Fill NaN
-            result = result.ffill().bfill()
+            # Forward fill only (bfill leaks future values into history)
+            result = result.ffill()
 
             return result
 

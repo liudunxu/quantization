@@ -3,6 +3,7 @@
 import logging
 import socket
 import time
+from typing import Optional
 
 import pandas as pd
 
@@ -39,16 +40,26 @@ class BaostockProvider(BaseDataProvider):
     - Historical data going back many years
     """
 
-    def __init__(self, adjustflag: str = "2"):
+    def __init__(self, adjustflag: Optional[str] = None):
         """Initialize Baostock provider.
 
         Args:
-            adjustflag: Price adjustment flag
+            adjustflag: Price adjustment flag (defaults to config
+                data_providers.baostock.adjustflag, then "2")
                 - "1": Backward adjusted (后复权)
                 - "2": Forward adjusted (前复权) - recommended
                 - "3": No adjustment (不复权)
         """
         self._name = "baostock"
+        if adjustflag is None:
+            from ..utils.config import get_config
+
+            adjustflag = (
+                get_config()
+                .get_section("data_providers")
+                .get("baostock", {})
+                .get("adjustflag", "2")
+            )
         self.adjustflag = adjustflag
 
     @property
@@ -129,36 +140,36 @@ class BaostockProvider(BaseDataProvider):
                 ).strftime("%Y-%m-%d")
                 end_date = pd.Timestamp.today().strftime("%Y-%m-%d")
 
-                # Query historical data with socket timeout
-                socket.setdefaulttimeout(15)
+                # Query historical data with socket timeout. Logout in
+                # finally so a mid-query exception cannot leak the session.
                 try:
-                    rs = bs.query_history_k_data_plus(
-                    code,
-                    "date,open,high,low,close,volume",
-                    start_date=start_date,
-                    end_date=end_date,
-                    frequency="d",
-                    adjustflag=self.adjustflag,
-                    )
+                    socket.setdefaulttimeout(15)
+                    try:
+                        rs = bs.query_history_k_data_plus(
+                            code,
+                            "date,open,high,low,close,volume",
+                            start_date=start_date,
+                            end_date=end_date,
+                            frequency="d",
+                            adjustflag=self.adjustflag,
+                        )
+                    finally:
+                        socket.setdefaulttimeout(old_timeout)
+
+                    if rs.error_code != "0":
+                        last_error = f"Query failed: {rs.error_msg}"
+                        logger.warning(f"[{self.name}] {last_error}")
+                        if attempt < retry_count - 1:
+                            time.sleep(retry_delay)
+                            continue
+                        break
+
+                    # Parse results
+                    data_list = []
+                    while (rs.error_code == "0") & rs.next():
+                        data_list.append(rs.get_row_data())
                 finally:
-                    socket.setdefaulttimeout(old_timeout)
-
-                if rs.error_code != "0":
-                    last_error = f"Query failed: {rs.error_msg}"
-                    logger.warning(f"[{self.name}] {last_error}")
                     bs.logout()
-                    if attempt < retry_count - 1:
-                        time.sleep(retry_delay)
-                        continue
-                    break
-
-                # Parse results
-                data_list = []
-                while (rs.error_code == "0") & rs.next():
-                    data_list.append(rs.get_row_data())
-
-                # Logout
-                bs.logout()
 
                 if not data_list:
                     last_error = "No data returned"
@@ -177,8 +188,11 @@ class BaostockProvider(BaseDataProvider):
                     df[col] = pd.to_numeric(df[col], errors="coerce")
                 df["volume"] = pd.to_numeric(df["volume"], errors="coerce")
 
-                # Remove rows with NaN
-                df = df.dropna()
+                # Drop only rows without valid prices; suspension days may
+                # have empty volume but a valid close (keep the date so
+                # rolling windows stay aligned).
+                df = df.dropna(subset=["open", "high", "low", "close"])
+                df["volume"] = df["volume"].fillna(0)
 
                 # Sort by date and take last N days
                 df = df.sort_values("date").tail(days)

@@ -77,8 +77,8 @@ class TushareProvider(BaseDataProvider):
         elif suffix == "SZ":
             return f"{code}.SZ", "SZ.{code}"
         elif suffix == "HK":
-            # Remove leading zeros from HK stock codes
-            code_clean = code.lstrip("0") or "0"
+            # tushare expects 5-digit zero-padded HK codes (0700.HK -> 00700.HK)
+            code_clean = code.zfill(5)
             return f"{code_clean}.HK", "HK.{code_clean}"
         return stock_code, None
 
@@ -152,6 +152,11 @@ class TushareProvider(BaseDataProvider):
 
                 # Convert date to datetime
                 df["date"] = pd.to_datetime(df["date"])
+
+                # A-share vol is in lots of 100 shares; normalize to shares
+                # to match baostock (see akshare_provider for the same rule).
+                if "HK" not in stock_code.upper():
+                    df["volume"] = pd.to_numeric(df["volume"], errors="coerce") * 100
 
                 # Sort by date and take last N days
                 df = df.sort_values("date").tail(days)

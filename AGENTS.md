@@ -54,7 +54,10 @@ src/
 
 ### Modifying Model Parameters
 1. Update `configs/config.yaml` under `model` section
-2. Market-specific params under `model.a_share`, `model.hk`, `model.us`
+2. Label/training config is canonical under `model.training` (forward_days,
+   threshold, label weights) — used by BOTH decide.py and predict.py/scan.py.
+   Per-stock overrides live in `scripts/prediction_strategies.py` and the
+   SQLite param store (`src/utils/strategy_params.py`).
 3. Test with `scripts/decide.py`
 
 ## Important Files
@@ -187,6 +190,9 @@ python scripts/daily_report.py --output json
 ### Testing the HTTP API
 
 ```bash
+# Start server (Web UI at http://localhost:8000/)
+python scripts/predict.py --serve
+
 # Health check
 curl http://localhost:8000/health
 
@@ -250,6 +256,13 @@ model:
     depth: 4
     learning_rate: 0.03
     n_estimators: 3  # Ensemble size
+  training:          # canonical label config (decide + predict/scan)
+    forward_days: 5
+    threshold: 0.01
+    use_composite_labels: true
+    trend_weight: 0.15      # future return gets the remaining 60%
+    momentum_weight: 0.15
+    market_weight: 0.10
 ```
 
 ## Troubleshooting
@@ -266,7 +279,8 @@ model:
 
 3. **Low trading frequency**
    - Adjust `confidence_threshold` in config
-   - Check market-specific parameters
+   - Note: confidence is now an honest weighted ratio (no fabricated
+     bonuses), so fewer signals pass high thresholds — by design
 
 4. **Extreme date filtering not working**
    - Check if `cache/important_dates.db` exists

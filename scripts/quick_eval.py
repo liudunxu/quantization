@@ -19,9 +19,8 @@ import argparse
 import sys
 import warnings
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, Optional
 
-import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -31,13 +30,12 @@ from src.features import get_feature_combinator
 from src.models import StockTradingModel
 from src.utils import get_cache, get_config
 
-
 # 精简的股票列表
 EVAL_STOCKS = {
     "cn": {
         "600036.SH": "招商银行",
         "000333.SZ": "美的集团",
-        "600111.SH": "北方华创",
+        "600111.SH": "北方稀土",
         "000001.SH": "上证指数",
     },
     "hk": {
@@ -57,25 +55,31 @@ def quick_evaluate(
     stock_code: str,
     train_days: int = 150,
     eval_days: int = 20,
-    threshold: float = 0.008,
+    threshold: Optional[float] = None,
 ) -> Optional[Dict]:
     """快速评估单只股票的预测效果."""
     try:
         config = get_config()
         cache = get_cache(config.get("data.cache_dir", "cache"))
         combinator = get_feature_combinator(cache)
-        
+
+        # Canonical horizon/threshold from config (same as decide/predict)
+        training_cfg = config.get_section("model").get("training", {})
+        forward_days = int(training_cfg.get("forward_days", 5))
+        if threshold is None:
+            threshold = float(training_cfg.get("threshold", 0.01))
+
         # 获取数据
         total_days = train_days + eval_days + 10
         df = combinator.get_combined_features(stock_code, total_days)
-        
+
         if df.empty or len(df) < train_days + 10:
             return None
-        
-        # 划分训练/测试
-        train_df = df.iloc[:train_days]
+
+        # 划分训练/测试（purge：训练尾部 forward_days 行的标签会看到测试期）
+        train_df = df.iloc[: max(50, train_days - forward_days)]
         test_df = df.iloc[train_days:]
-        
+
         # 训练模型 (使用轻量级配置)
         model = StockTradingModel({
             "iterations": 100,
@@ -83,8 +87,8 @@ def quick_evaluate(
             "learning_rate": 0.05,
             "n_estimators": 2,
         })
-        model.train(train_df, forward_days=1, threshold=threshold)
-        
+        model.train(train_df, forward_days=forward_days, threshold=threshold)
+
         # 逐日预测并统计
         correct = 0
         total = 0
@@ -92,34 +96,32 @@ def quick_evaluate(
         up_total = 0
         down_correct = 0
         down_total = 0
-        
-        for i in range(len(test_df) - 1):
+
+        for i in range(len(test_df) - forward_days):
             try:
                 current_close = test_df.iloc[i]["close"]
-                next_close = test_df.iloc[i + 1]["close"]
+                next_close = test_df.iloc[i + forward_days]["close"]
                 actual_return = (next_close - current_close) / current_close
                 actual_direction = 1 if actual_return > threshold else (-1 if actual_return < -threshold else 0)
-                
+
                 # 使用当前行预测
                 pred_df = test_df.iloc[[i]]
                 pred_action, pred_conf = model.predict(pred_df)
-                
-                # 确定预测方向
+
+                # 三类 argmax（与 model.predict 一致；旧版 buy>sell 二选一
+                # 会在 hold 占优时误判为 UP）
                 pred_proba = model.predict_proba(pred_df)
-                buy_prob = pred_proba.get("buy_probability", 0.33)
-                sell_prob = pred_proba.get("sell_probability", 0.33)
-                
-                if buy_prob > sell_prob:
-                    pred_direction = 1
-                elif sell_prob > buy_prob:
-                    pred_direction = -1
-                else:
-                    pred_direction = 0
-                
+                probs = {
+                    1: pred_proba.get("buy_probability", 0.33),
+                    0: pred_proba.get("hold_probability", 0.34),
+                    -1: pred_proba.get("sell_probability", 0.33),
+                }
+                pred_direction = max(probs, key=probs.get)
+
                 total += 1
                 if pred_direction == actual_direction:
                     correct += 1
-                
+
                 if pred_direction == 1:
                     up_total += 1
                     if actual_direction == 1:
@@ -128,13 +130,13 @@ def quick_evaluate(
                     down_total += 1
                     if actual_direction == -1:
                         down_correct += 1
-                        
+
             except Exception:
                 continue
-        
+
         if total < 5:
             return None
-        
+
         return {
             "stock_code": stock_code,
             "accuracy": correct / total,
@@ -144,8 +146,8 @@ def quick_evaluate(
             "up_signals": up_total,
             "down_signals": down_total,
         }
-        
-    except Exception as e:
+
+    except Exception:
         return None
 
 
@@ -158,14 +160,14 @@ def main():
     parser.add_argument("--eval-days", type=int, default=20)
     parser.add_argument("--threshold", type=float, default=0.008)
     args = parser.parse_args()
-    
+
     print("\n" + "=" * 60)
     print("  快速预测效果评估")
     print("=" * 60)
     print(f"  训练天数: {args.train_days}")
     print(f"  评估天数: {args.eval_days}")
     print(f"  阈值: {args.threshold}")
-    
+
     # 获取股票列表
     if args.stock:
         stocks = {args.stock: args.stock}
@@ -175,38 +177,38 @@ def main():
             stocks.update(m)
     else:
         stocks = EVAL_STOCKS.get(args.market, {})
-    
+
     if args.max_stocks:
         stocks = dict(list(stocks.items())[:args.max_stocks])
-    
+
     print(f"  评估股票数: {len(stocks)}")
     print()
-    
+
     # 评估
     results = []
     for code, name in stocks.items():
         print(f"  评估 {code} ({name})...", end=" ", flush=True)
-        
+
         result = quick_evaluate(
             code,
             train_days=args.train_days,
             eval_days=args.eval_days,
             threshold=args.threshold,
         )
-        
+
         if result:
             results.append(result)
             print(f"准确率: {result['accuracy']:.1%}")
         else:
             print("跳过")
-    
+
     if not results:
         print("\n  没有有效结果")
         return
-    
+
     # 统计
     df = pd.DataFrame(results)
-    
+
     print(f"\n{'─' * 60}")
     print("  汇总统计")
     print(f"{'─' * 60}")
@@ -215,7 +217,7 @@ def main():
     print(f"  平均看跌精准率 : {df['down_precision'].mean():.1%}")
     print(f"  最高准确率     : {df['accuracy'].max():.1%}")
     print(f"  最低准确率     : {df['accuracy'].min():.1%}")
-    
+
     print(f"\n{'─' * 60}")
     print("  详细结果")
     print(f"{'─' * 60}")
@@ -223,7 +225,7 @@ def main():
         print(f"  {row['stock_code']:<12} 准确率: {row['accuracy']:.1%} "
               f"看涨: {row['up_precision']:.1%} ({row['up_signals']}) "
               f"看跌: {row['down_precision']:.1%} ({row['down_signals']})")
-    
+
     print("\n" + "=" * 60)
 
 

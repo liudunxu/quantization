@@ -180,7 +180,7 @@ class SouthboundFlowFeatures(BaseFeatureExtractor):
             ),
         )
 
-        # 填充空值
-        df = df.ffill().bfill().fillna(0)
+        # 填充空值（仅用历史数据；bfill 会把未来值泄漏进历史行）
+        df = df.ffill().fillna(0)
 
         return df

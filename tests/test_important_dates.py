@@ -1,25 +1,24 @@
 """Unit tests for important dates manager and performance monitoring."""
 
-import unittest
-import tempfile
 import shutil
-from pathlib import Path
-import pandas as pd
-import numpy as np
-import time
-from datetime import datetime
-
 import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.utils.important_dates import ImportantDatesManager
 from src.utils.perf_monitor import (
-    Timer,
-    timing_decorator,
     PerformanceTracker,
+    Timer,
     get_tracker,
     perf_timer,
+    timing_decorator,
 )
 
 

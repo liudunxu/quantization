@@ -80,6 +80,88 @@ FEATURE_CATEGORIES = {
 }
 
 
+def create_labels(
+    df: pd.DataFrame,
+    forward_days: int = 5,
+    threshold: float = 0.02,
+    use_composite: bool = True,
+    trend_weight: float = 0.15,
+    momentum_weight: float = 0.15,
+    market_weight: float = 0.10,
+) -> pd.Series:
+    """Single source of truth for training labels (all model types).
+
+    Label meanings: 1 buy, 0 hold, -1 sell; NaN = future unknown (dropped).
+
+    Design: the FUTURE RETURN is the dominant, required condition — a buy
+    label requires the price to actually rise more than `threshold` over
+    forward_days. Contemporaneous indicator state (trend/momentum/market,
+    default 40% combined weight) can only VETO a passing return when strongly
+    opposed; it can never initiate a label on its own. The old design let
+    same-day indicators (which are also input features) dominate the label,
+    so the model mostly learned to parrot indicators instead of predicting
+    returns.
+    """
+    future_returns = df["close"].shift(-forward_days) / df["close"] - 1
+    # Rows whose future return is unknown (last forward_days rows) must be
+    # NaN so they are dropped from training, not labeled as "hold".
+    unknown_future = future_returns.isna()
+
+    if not use_composite:
+        labels = pd.Series(0, index=df.index)
+        labels[future_returns > threshold] = 1
+        labels[future_returns < -threshold] = -1
+        labels[unknown_future] = np.nan
+        return labels
+
+    # 1. Future return score (required condition)
+    return_score = pd.Series(0.0, index=df.index)
+    return_score[future_returns > threshold] = 1.0
+    return_score[future_returns < -threshold] = -1.0
+
+    # 2. Trend score (MA arrangement)
+    trend_score = pd.Series(0.0, index=df.index)
+    if "ma_bullish_arrange" in df.columns and "ma_bearish_arrange" in df.columns:
+        trend_score[df["ma_bullish_arrange"] == 1] = 1.0
+        trend_score[df["ma_bearish_arrange"] == 1] = -1.0
+
+    # 3. Momentum score (RSI, MACD)
+    momentum_score = pd.Series(0.0, index=df.index)
+    if "rsi" in df.columns:
+        momentum_score[df["rsi"] > 60] += 0.5
+        momentum_score[df["rsi"] < 40] -= 0.5
+    if "macd_hist" in df.columns:
+        momentum_score[df["macd_hist"] > 0] += 0.5
+        momentum_score[df["macd_hist"] < 0] -= 0.5
+    momentum_score = momentum_score.clip(-1.0, 1.0)
+
+    # 4. Market score (if available)
+    market_score = pd.Series(0.0, index=df.index)
+    if "index_returns" in df.columns:
+        market_score[df["index_returns"] > 0.01] = 0.5
+        market_score[df["index_returns"] < -0.01] = -0.5
+
+    return_weight = 1.0 - trend_weight - momentum_weight - market_weight
+    composite = (
+        return_score * return_weight
+        + trend_score * trend_weight
+        + momentum_score * momentum_weight
+        + market_score * market_weight
+    )
+
+    # Hard gate on the actual future move; composite cutoff lets strongly
+    # opposed indicators veto (with default weights, opposition > 0.3).
+    labels = pd.Series(0, index=df.index)
+    buy_condition = (future_returns > threshold) & (composite >= 0.3)
+    sell_condition = (future_returns < -threshold) & (composite <= -0.3)
+
+    labels[buy_condition] = 1
+    labels[sell_condition] = -1
+    labels[unknown_future] = np.nan
+
+    return labels
+
+
 class StockTradingModel:
     """CatBoost model for stock trading decisions."""
 
@@ -100,6 +182,7 @@ class StockTradingModel:
         self.selected_features: Optional[List[str]] = None
         self.max_features: int = 60  # Reduced to prevent overfitting
         self.market_type: Optional[str] = None  # Track market type
+        self._fill_medians: Optional[pd.Series] = None  # Imputation values from training
 
     def _detect_market_type(self, df: pd.DataFrame) -> str:
         """Detect market type from available features."""
@@ -190,8 +273,9 @@ class StockTradingModel:
         X_quick = feature_df[valid_idx]
         y_quick = labels[valid_idx]
 
-        if len(X_quick) < 30:
-            # Not enough samples - use variance-based selection
+        if len(X_quick) < 30 or y_quick.nunique() < 2:
+            # Not enough samples, or a single-class window (CatBoost cannot
+            # fit one) - use variance-based selection
             variances = feature_df.var()
             low_var_cols = variances[variances < 0.0001].index.tolist()
             feature_df = feature_df.drop(columns=low_var_cols, errors="ignore")
@@ -324,9 +408,13 @@ class StockTradingModel:
         return feature_df.columns.tolist()
 
     def _prepare_features(
-        self, df: pd.DataFrame, use_selection: bool = True
+        self, df: pd.DataFrame, use_selection: bool = True, fit_medians: bool = False
     ) -> pd.DataFrame:
-        """Prepare features for modeling."""
+        """Prepare features for modeling.
+
+        NaN imputation uses medians saved at training time (fit_medians=True)
+        so prediction does not depend on which rows happen to be passed in.
+        """
         drop_cols = ["date", "stock_code", "sector", "industry"]
         drop_cols = [c for c in drop_cols if c in df.columns]
 
@@ -342,9 +430,19 @@ class StockTradingModel:
             if len(available_features) > 0:
                 feature_df = feature_df[available_features]
 
-        # Fill NaN with median (vectorized)
-        medians = feature_df.median()
-        feature_df = feature_df.fillna(medians)
+        if fit_medians:
+            self._fill_medians = feature_df.median()
+
+        medians = getattr(self, "_fill_medians", None)
+        if medians is not None:
+            feature_df = feature_df.fillna(medians)
+        # Columns unseen at training time: fall back to this frame's median
+        remaining = feature_df.columns[feature_df.isna().any()]
+        if len(remaining) > 0:
+            feature_df[remaining] = feature_df[remaining].fillna(
+                feature_df[remaining].median()
+            )
+        feature_df = feature_df.fillna(0)
 
         return feature_df
 
@@ -354,97 +452,20 @@ class StockTradingModel:
         forward_days: int = 5,
         threshold: float = 0.02,
         use_composite: bool = True,
-        trend_weight: float = 0.3,
-        momentum_weight: float = 0.3,
-        market_weight: float = 0.2,
+        trend_weight: float = 0.15,
+        momentum_weight: float = 0.15,
+        market_weight: float = 0.10,
     ) -> pd.Series:
-        """Create labels for training with multi-dimensional composite scoring.
-
-        Label meanings:
-        - 1: Buy (strong upward signal)
-        - 0: Hold (neutral/inconclusive)
-        - -1: Sell (strong downward signal)
-
-        Composite scoring considers:
-        - Future returns: Whether price actually went up/down
-        - Trend alignment: MA arrangement (bullish/bearish)
-        - Momentum confirmation: RSI, MACD direction
-        - Market environment: Market index performance
-        """
-        future_returns = df["close"].shift(-forward_days) / df["close"] - 1
-
-        if not use_composite:
-            # Original simple threshold method
-            labels = pd.Series(0, index=df.index)
-            labels[future_returns > threshold] = 1
-            labels[future_returns < -threshold] = -1
-            return labels
-
-        # ========== Calculate component scores ==========
-
-        # 1. Future return score (required condition) - use float for mixing
-        return_score = pd.Series(0.0, index=df.index)
-        return_score[future_returns > threshold] = 1.0
-        return_score[future_returns < -threshold] = -1.0
-
-        # 2. Trend score (MA arrangement) - use float
-        trend_score = pd.Series(0.0, index=df.index)
-        if "ma_bullish_arrange" in df.columns and "ma_bearish_arrange" in df.columns:
-            trend_score[df["ma_bullish_arrange"] == 1] = 1.0
-            trend_score[df["ma_bearish_arrange"] == 1] = -1.0
-
-        # 3. Momentum score (RSI, MACD)
-        momentum_score = pd.Series(0.0, index=df.index)
-        if "rsi" in df.columns:
-            # RSI > 60 is bullish, < 40 is bearish
-            momentum_score[df["rsi"] > 60] += 0.5
-            momentum_score[df["rsi"] < 40] -= 0.5
-        if "macd_hist" in df.columns:
-            # MACD histogram positive is bullish
-            momentum_score[df["macd_hist"] > 0] += 0.5
-            momentum_score[df["macd_hist"] < 0] -= 0.5
-
-        # Normalize momentum to -1, 0, 1
-        momentum_score = momentum_score.clip(-1.0, 1.0)
-
-        # 4. Market score (if available)
-        market_score = pd.Series(0.0, index=df.index)
-        if "index_returns" in df.columns:
-            market_score[df["index_returns"] > 0.01] = 0.5
-            market_score[df["index_returns"] < -0.01] = -0.5
-
-        # ========== Combine into composite signal ==========
-        # Weighted combination
-        return_weight = 1.0 - trend_weight - momentum_weight - market_weight
-        composite = (
-            return_score * return_weight
-            + trend_score * trend_weight
-            + momentum_score * momentum_weight
-            + market_score * market_weight
+        """Create labels via the shared module-level create_labels()."""
+        return create_labels(
+            df,
+            forward_days=forward_days,
+            threshold=threshold,
+            use_composite=use_composite,
+            trend_weight=trend_weight,
+            momentum_weight=momentum_weight,
+            market_weight=market_weight,
         )
-
-        # ========== Create final labels ==========
-        # Buy: composite score >= buy_threshold AND future return is positive
-        # Sell: composite score <= sell_threshold AND future return is negative
-        # Hold: everything else
-        #
-        # Thresholds adjusted for more balanced label distribution
-
-        labels = pd.Series(0, index=df.index)
-        buy_threshold = 0.05  # Lowered for more buy signals
-        sell_threshold = -0.05  # Lowered for more sell signals
-
-        buy_condition = (composite >= buy_threshold) & (
-            future_returns > threshold * 0.2
-        )
-        sell_condition = (composite <= sell_threshold) & (
-            future_returns < -threshold * 0.2
-        )
-
-        labels[buy_condition] = 1
-        labels[sell_condition] = -1
-
-        return labels
 
     def train(
         self,
@@ -453,9 +474,9 @@ class StockTradingModel:
         threshold: float = 0.02,
         eval_df: Optional[pd.DataFrame] = None,
         use_composite_labels: bool = True,
-        trend_weight: float = 0.3,
-        momentum_weight: float = 0.3,
-        market_weight: float = 0.2,
+        trend_weight: float = 0.15,
+        momentum_weight: float = 0.15,
+        market_weight: float = 0.10,
     ) -> Dict[str, Any]:
         """Train the model.
 
@@ -486,8 +507,8 @@ class StockTradingModel:
         # Select features before preparing
         self.selected_features = self._select_features(df, labels)
 
-        # Prepare features with selection
-        X = self._prepare_features(df, use_selection=True)
+        # Prepare features with selection (save imputation medians for serving)
+        X = self._prepare_features(df, use_selection=True, fit_medians=True)
         self.feature_names = list(X.columns)
 
         # Remove rows where forward returns couldn't be calculated (last forward_days rows)
@@ -738,19 +759,16 @@ class StockTradingModel:
 
         avg_probabilities = np.mean(all_probabilities, axis=0)
 
-        # Handle case where only 2 classes were learned
-        if len(avg_probabilities) == 2:
-            return {
-                "sell_probability": float(avg_probabilities[0]),
-                "hold_probability": 0.0,
-                "buy_probability": float(avg_probabilities[1]),
-            }
-        else:
-            return {
-                "sell_probability": float(avg_probabilities[0]),
-                "hold_probability": float(avg_probabilities[1]),
-                "buy_probability": float(avg_probabilities[2]),
-            }
+        # Map by the classes the model actually learned (sorted 0/1/2 =
+        # sell/hold/buy). With only 2 classes, positional guessing is wrong.
+        probs = {"sell_probability": 0.0, "hold_probability": 0.0, "buy_probability": 0.0}
+        class_to_key = {0: "sell_probability", 1: "hold_probability", 2: "buy_probability"}
+        classes = getattr(self.models[0], "classes_", np.arange(len(avg_probabilities)))
+        for cls, p in zip(classes, avg_probabilities):
+            key = class_to_key.get(int(cls))
+            if key:
+                probs[key] = float(p)
+        return probs
 
     def get_feature_importance(self) -> pd.DataFrame:
         """Get feature importance (averaged across ensemble)."""
@@ -776,6 +794,7 @@ class StockTradingModel:
             "feature_names": self.feature_names,
             "selected_features": self.selected_features,
             "config": self.config,
+            "fill_medians": getattr(self, "_fill_medians", None),
         }
         joblib.dump(model_data, path)
 
@@ -787,6 +806,7 @@ class StockTradingModel:
         self.feature_names = model_data["feature_names"]
         self.selected_features = model_data.get("selected_features", self.feature_names)
         self.config = model_data.get("config", self.config)
+        self._fill_medians = model_data.get("fill_medians")
 
 
 # Global instance

@@ -162,7 +162,9 @@ class SentimentFeatures(BaseFeatureExtractor):
             )
 
         # Fill NaN values
-        features = features.fillna(0)
+        # pct_change() yields inf when the previous count is 0; fillna
+        # does not remove inf.
+        features = features.replace([np.inf, -np.inf], np.nan).fillna(0)
 
         return features
 

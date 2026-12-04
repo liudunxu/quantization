@@ -18,6 +18,7 @@ class Trade:
     price: float
     quantity: int
     commission: float = 0.0
+    tax: float = 0.0  # e.g. A-share stamp duty on sells
 
 
 @dataclass
@@ -109,6 +110,37 @@ class HighSellLowBuyStrategy(Strategy):
         return signals
 
 
+def _bear_market_mask(df: pd.DataFrame, threshold: float) -> np.ndarray:
+    """Bear-market flag per row: mean index return of the prior up-to-3 days.
+
+    Uses only days strictly before the signal day (no same-day look-ahead).
+    """
+    if "index_returns" not in df.columns:
+        return np.zeros(len(df), dtype=bool)
+    recent = df["index_returns"].shift(1).rolling(3, min_periods=1).mean()
+    return (recent < threshold).fillna(False).to_numpy()
+
+
+def _apply_regime_filter(
+    signals: pd.Series,
+    preds: list,
+    bear: np.ndarray,
+    min_confidence: float,
+    require_bull: bool,
+    start: int,
+) -> None:
+    """Write confidence/regime-filtered ML predictions into signals in place."""
+    for i in range(start, len(signals)):
+        pred, confidence = preds[i]
+        if confidence < min_confidence:
+            continue
+        if bear[i] and require_bull:
+            if pred == -1 or (pred == 1 and confidence >= 0.7):
+                signals.iloc[i] = pred
+        else:
+            signals.iloc[i] = pred
+
+
 class MLStrategy(Strategy):
     """Machine learning based strategy with market regime filter."""
 
@@ -145,51 +177,34 @@ class MLStrategy(Strategy):
         self.require_bull_market_for_buy = require_bull_market_for_buy
 
     def generate_signals(self, df: pd.DataFrame) -> pd.Series:
-        """Generate trading signals using ML model."""
+        """Generate trading signals using ML model.
+
+        Uses batch prediction (one pass) instead of re-predicting every
+        expanding prefix; per-row results are identical because imputation
+        medians are fixed at training time.
+        """
         signals = pd.Series(0, index=df.index)
 
         if len(df) < self.min_samples:
             return signals
 
-        # Determine market regime based on index returns if available
-        market_returns = None
-        if "index_returns" in df.columns:
-            market_returns = df["index_returns"].values
+        try:
+            preds = self.model.predict_batch(df)
+        except Exception:
+            return signals
+
+        bear = _bear_market_mask(df, self.bear_market_threshold)
 
         for i in range(self.min_samples, len(df)):
-            try:
-                pred, confidence = self.model.predict(df.iloc[: i + 1])
-
-                # Check market regime
-                is_bear_market = False
-                if market_returns is not None and i >= 1:
-                    # Use 3-day average market return to determine regime (smoother)
-                    lookback = min(3, i)
-                    recent_returns = market_returns[i - lookback : i]
-                    recent_market_return = (
-                        np.mean(recent_returns) if len(recent_returns) > 0 else 0
-                    )
-                    if recent_market_return < self.bear_market_threshold:
-                        is_bear_market = True
-
-                # Only signal if confidence exceeds threshold
-                if confidence >= self.confidence_threshold:
-                    # In bear market, allow sell signals and high-confidence buys
-                    if is_bear_market and self.require_bull_market_for_buy:
-                        if pred == -1:  # Sell in bear market
-                            signals.iloc[i] = pred
-                        elif (
-                            pred == 1 and confidence >= 0.7
-                        ):  # High confidence buy allowed
-                            signals.iloc[i] = pred
-                        else:
-                            signals.iloc[i] = 0  # Hold in bear market
-                    else:
-                        signals.iloc[i] = pred
-                else:
-                    signals.iloc[i] = 0
-            except Exception:
-                signals.iloc[i] = 0
+            pred, confidence = preds[i]
+            if confidence < self.confidence_threshold:
+                continue
+            if bear[i] and self.require_bull_market_for_buy:
+                # In bear market, allow sells and high-confidence buys only
+                if pred == -1 or (pred == 1 and confidence >= 0.7):
+                    signals.iloc[i] = pred
+            else:
+                signals.iloc[i] = pred
 
         return signals
 
@@ -240,72 +255,38 @@ class HybridStrategy(Strategy):
         )
 
     def generate_signals(self, df: pd.DataFrame) -> pd.Series:
-        """Generate trading signals using hybrid approach."""
+        """Generate trading signals using hybrid approach (batch prediction)."""
         signals = pd.Series(0, index=df.index)
 
         if len(df) < self.min_samples:
             return signals
 
-        # Get simple strategy signals
         simple_signals = self.simple_strategy.generate_signals(df)
+        bear = _bear_market_mask(df, self.bear_market_threshold)
 
-        # Get market returns for regime detection
-        market_returns = None
-        if "index_returns" in df.columns:
-            market_returns = df["index_returns"].values
+        try:
+            preds = self.model.predict_batch(df)
+        except Exception:
+            preds = None
 
         for i in range(self.min_samples, len(df)):
-            try:
-                # Get ML prediction
-                pred, confidence = self.model.predict(df.iloc[: i + 1])
-                ml_signal = pred
+            simple_signal = simple_signals.iloc[i]
+            if preds is None:
+                signals.iloc[i] = simple_signal
+                continue
 
-                # Check market regime
-                is_bear_market = False
-                if market_returns is not None and i >= 1:
-                    # Use 3-day average market return to determine regime (smoother)
-                    lookback = min(3, i)
-                    recent_returns = market_returns[i - lookback : i]
-                    recent_market_return = (
-                        np.mean(recent_returns) if len(recent_returns) > 0 else 0
-                    )
-                    if recent_market_return < self.bear_market_threshold:
-                        is_bear_market = True
-
-                simple_signal = simple_signals.iloc[i]
-
-                # Determine final signal
-                if confidence >= self.ml_confidence_threshold:
-                    # ML is confident
-                    if ml_signal == simple_signal:
-                        # They agree - use the signal
-                        final_signal = ml_signal
-                    else:
-                        # They disagree - use simple strategy (more conservative)
-                        final_signal = simple_signal
-
-                    # Apply market filter for buys (allow high-confidence buys in bear market)
-                    if is_bear_market and self.require_bull_market_for_buy:
-                        if final_signal == 1 and confidence < 0.7:
-                            final_signal = (
-                                0  # No buy in bear market unless high confidence
-                            )
-
-                    signals.iloc[i] = final_signal
-                else:
-                    # ML not confident - use simple strategy
-                    # But apply market filter
-                    if is_bear_market and self.require_bull_market_for_buy:
-                        if simple_signal == 1:
-                            signals.iloc[i] = 0
-                        else:
-                            signals.iloc[i] = simple_signal
-                    else:
-                        signals.iloc[i] = simple_signal
-
-            except Exception:
-                # Fall back to simple on error
-                signals.iloc[i] = simple_signals.iloc[i]
+            ml_signal, confidence = preds[i]
+            if confidence >= self.ml_confidence_threshold:
+                # Agree -> ML signal; disagree -> simple (more conservative)
+                final_signal = ml_signal if ml_signal == simple_signal else simple_signal
+                if bear[i] and self.require_bull_market_for_buy:
+                    if final_signal == 1 and confidence < 0.7:
+                        final_signal = 0
+            else:
+                final_signal = simple_signal
+                if bear[i] and self.require_bull_market_for_buy and final_signal == 1:
+                    final_signal = 0
+            signals.iloc[i] = final_signal
 
         return signals
 
@@ -359,23 +340,24 @@ class RollingMLStrategy(Strategy):
         self.last_train_idx = 0
 
     def _retrain_model(self, df: pd.DataFrame, end_idx: int) -> bool:
-        """Retrain the model using data up to end_idx."""
-        try:
-            start_idx = max(0, end_idx - self.train_window)
-            train_data = df.iloc[start_idx:end_idx].copy()
+        """Retrain using data whose labels are fully known before end_idx.
 
-            if len(train_data) < self.min_samples + 10:
+        Labels look forward_days ahead, so the last forward_days rows before
+        end_idx must be excluded or the model trains on future prices.
+        """
+        try:
+            forward_days = 5
+            start_idx = max(0, end_idx - self.train_window)
+            train_data = df.iloc[start_idx : end_idx - forward_days].copy()
+
+            if len(train_data) < 50:  # trainer's own minimum
                 return False
 
-            # Create new model
             self.model = self.model_class()
-
-            # Set parameters
             for key, value in self.model_params.items():
                 setattr(self.model, key, value)
 
-            # Train
-            self.model.train(train_data, forward_days=5, threshold=0.01)
+            self.model.train(train_data, forward_days=forward_days, threshold=0.01)
             self.last_train_idx = end_idx
             return True
         except Exception:
@@ -388,53 +370,33 @@ class RollingMLStrategy(Strategy):
         if len(df) < self.min_samples:
             return signals
 
-        # Get market returns for regime detection
-        market_returns = None
-        if "index_returns" in df.columns:
-            market_returns = df["index_returns"].values
+        bear = _bear_market_mask(df, self.bear_market_threshold)
 
         # Initial training
         self._retrain_model(df, self.min_samples)
 
-        for i in range(self.min_samples, len(df)):
-            # Check if we need to retrain
+        i = self.min_samples
+        while i < len(df):
             if i - self.last_train_idx >= self.retrain_interval:
                 self._retrain_model(df, i)
 
-            try:
-                if self.model is None:
-                    signals.iloc[i] = 0
-                    continue
-
-                # Get prediction
-                pred, confidence = self.model.predict(df.iloc[: i + 1])
-
-                # Check market regime
-                is_bear_market = False
-                if market_returns is not None and i >= 1:
-                    # Use 3-day average market return to determine regime (smoother)
-                    lookback = min(3, i)
-                    recent_returns = market_returns[i - lookback : i]
-                    recent_market_return = (
-                        np.mean(recent_returns) if len(recent_returns) > 0 else 0
-                    )
-                    if recent_market_return < self.bear_market_threshold:
-                        is_bear_market = True
-
-                if confidence >= self.confidence_threshold:
-                    # Apply market filter for buys (allow high-confidence buys in bear market)
-                    if is_bear_market and self.require_bull_market_for_buy:
-                        if pred == 1 and confidence < 0.7:
-                            signals.iloc[i] = 0
+            # Predict one retrain-interval segment at a time (batch)
+            seg_end = min(len(df), max(i + 1, self.last_train_idx + self.retrain_interval))
+            if self.model is not None:
+                try:
+                    preds = self.model.predict_batch(df.iloc[i:seg_end])
+                    for j, (pred, confidence) in enumerate(preds):
+                        row = i + j
+                        if confidence < self.confidence_threshold:
+                            continue
+                        if bear[row] and self.require_bull_market_for_buy:
+                            if pred == -1 or (pred == 1 and confidence >= 0.7):
+                                signals.iloc[row] = pred
                         else:
-                            signals.iloc[i] = pred
-                    else:
-                        signals.iloc[i] = pred
-                else:
-                    signals.iloc[i] = 0
-
-            except Exception:
-                signals.iloc[i] = 0
+                            signals.iloc[row] = pred
+                except Exception:
+                    pass
+            i = seg_end
 
         return signals
 
@@ -503,23 +465,20 @@ class RollingHybridStrategy(Strategy):
         )
 
     def _retrain_model(self, df: pd.DataFrame, end_idx: int) -> bool:
-        """Retrain the model using data up to end_idx."""
+        """Retrain using data whose labels are fully known before end_idx."""
         try:
+            forward_days = 5
             start_idx = max(0, end_idx - self.train_window)
-            train_data = df.iloc[start_idx:end_idx].copy()
+            train_data = df.iloc[start_idx : end_idx - forward_days].copy()
 
-            if len(train_data) < self.min_samples + 10:
+            if len(train_data) < 50:  # trainer's own minimum
                 return False
 
-            # Create new model
             self.model = self.model_class()
-
-            # Set parameters
             for key, value in self.model_params.items():
                 setattr(self.model, key, value)
 
-            # Train
-            self.model.train(train_data, forward_days=5, threshold=0.01)
+            self.model.train(train_data, forward_days=forward_days, threshold=0.01)
             self.last_train_idx = end_idx
             return True
         except Exception:
@@ -532,75 +491,45 @@ class RollingHybridStrategy(Strategy):
         if len(df) < self.min_samples:
             return signals
 
-        # Get simple strategy signals
         simple_signals = self.simple_strategy.generate_signals(df)
-
-        # Get market returns for regime detection
-        market_returns = None
-        if "index_returns" in df.columns:
-            market_returns = df["index_returns"].values
+        bear = _bear_market_mask(df, self.bear_market_threshold)
 
         # Initial training
         self._retrain_model(df, self.min_samples)
 
-        for i in range(self.min_samples, len(df)):
-            # Check if we need to retrain
+        i = self.min_samples
+        while i < len(df):
             if i - self.last_train_idx >= self.retrain_interval:
                 self._retrain_model(df, i)
 
-            try:
-                if self.model is None:
-                    signals.iloc[i] = simple_signals.iloc[i]
+            seg_end = min(len(df), max(i + 1, self.last_train_idx + self.retrain_interval))
+            preds = None
+            if self.model is not None:
+                try:
+                    preds = self.model.predict_batch(df.iloc[i:seg_end])
+                except Exception:
+                    preds = None
+
+            for j in range(seg_end - i):
+                row = i + j
+                simple_signal = simple_signals.iloc[row]
+                if preds is None:
+                    signals.iloc[row] = simple_signal
                     continue
 
-                # Get ML prediction
-                ml_pred, ml_confidence = self.model.predict(df.iloc[: i + 1])
-                simple_signal = simple_signals.iloc[i]
-
-                # Check market regime
-                is_bear_market = False
-                if market_returns is not None and i >= 1:
-                    # Use 3-day average market return to determine regime (smoother)
-                    lookback = min(3, i)
-                    recent_returns = market_returns[i - lookback : i]
-                    recent_market_return = (
-                        np.mean(recent_returns) if len(recent_returns) > 0 else 0
-                    )
-                    if recent_market_return < self.bear_market_threshold:
-                        is_bear_market = True
-
-                # Determine final signal using hybrid logic
+                ml_pred, ml_confidence = preds[j]
                 if ml_confidence >= self.ml_confidence_threshold:
-                    # ML is confident
-                    if ml_pred == simple_signal:
-                        # They agree - use the signal
-                        final_signal = ml_pred
-                    else:
-                        # They disagree - use simple strategy (more conservative)
-                        final_signal = simple_signal
-
-                    # Apply market filter for buys (allow high-confidence buys in bear market)
-                    if is_bear_market and self.require_bull_market_for_buy:
+                    final_signal = ml_pred if ml_pred == simple_signal else simple_signal
+                    if bear[row] and self.require_bull_market_for_buy:
                         if final_signal == 1 and ml_confidence < 0.7:
-                            final_signal = (
-                                0  # No buy in bear market unless high confidence
-                            )
-
-                    signals.iloc[i] = final_signal
+                            final_signal = 0
                 else:
-                    # ML not confident - use simple strategy
-                    # But apply market filter
-                    if is_bear_market and self.require_bull_market_for_buy:
-                        if simple_signal == 1:
-                            signals.iloc[i] = 0
-                        else:
-                            signals.iloc[i] = simple_signal
-                    else:
-                        signals.iloc[i] = simple_signal
+                    final_signal = simple_signal
+                    if bear[row] and self.require_bull_market_for_buy and final_signal == 1:
+                        final_signal = 0
+                signals.iloc[row] = final_signal
 
-            except Exception:
-                # Fall back to simple on error
-                signals.iloc[i] = simple_signals.iloc[i]
+            i = seg_end
 
         return signals
 
@@ -616,8 +545,10 @@ class BacktestEngine:
         stop_loss: float = 0.0,
         take_profit: float = 0.0,
         max_lots_per_trade: int = 3,  # Max 3 lots (300 shares) per trade
-        lot_size: int = 100,  # 1 lot = 100 shares
+        lot_size: int = 100,  # 1 lot = 100 shares (use 1 for US stocks)
         max_drawdown_threshold: float = 0.20,  # Max 20% drawdown before stopping
+        t_plus_one: bool = False,  # True for A-shares: no same-day sell of new buys
+        sell_tax: float = 0.0,  # Tax on sell proceeds (A-share stamp duty 0.0005)
     ):
         """Initialize BacktestEngine."""
         self.initial_cash = initial_cash
@@ -629,6 +560,8 @@ class BacktestEngine:
         self.lot_size = lot_size
         self.max_shares_per_trade = max_lots_per_trade * lot_size
         self.max_drawdown_threshold = max_drawdown_threshold  # Risk control
+        self.t_plus_one = t_plus_one
+        self.sell_tax = sell_tax
 
     def _calculate_position_size(
         self,
@@ -682,9 +615,9 @@ class BacktestEngine:
         risk_per_trade_pct = 0.01  # Risk 1% of capital per trade
         atr_multiplier = 1.2  # Stop loss at 1.2 * ATR
 
-        # Calculate dollar risk amount
-        account_value = cash + (position * avg_cost * 100)  # Rough estimate
-        risk_amount = max(account_value * risk_per_trade_pct, 1000)  # Min $1000 risk
+        # Calculate dollar risk amount from actual account value
+        account_value = cash + shares * current_price
+        risk_amount = account_value * risk_per_trade_pct
 
         # Maximum position based on ATR stop distance
         atr_stop_distance = atr * atr_multiplier
@@ -724,21 +657,10 @@ class BacktestEngine:
 
             target_shares = int(base_position * momentum_multiplier)
 
-            # Ensure within limits
-            target_shares = min(target_shares, max_shares, max_position_by_cash)
-
-            # Minimum 1 lot (100 shares) if we have a signal
-            # For US stocks, allow smaller minimum (50 shares)
-            min_lot = (
-                50 if current_price > 100 else 100
-            )  # Smaller min for expensive stocks
-            if target_shares >= min_lot:
-                return target_shares
-            elif max_position_by_cash >= min_lot:
-                # Force minimum lot if we have enough cash
-                return min_lot
-            else:
-                return 0
+            # Ensure within limits. Lot rounding happens in run(); if the
+            # risk model affords less than one lot, we do not trade (no
+            # forced minimum that would exceed the risk budget).
+            return min(target_shares, max_shares, max_position_by_cash)
 
         elif signal == -1 and position == 1:
             # Sell signal - use P&L and momentum
@@ -782,14 +704,8 @@ class BacktestEngine:
 
             target_shares = int(base_sell * multiplier)
 
-            # Ensure within limits
-            target_shares = min(target_shares, current_shares, max_shares)
-
-            # Minimum 1 lot
-            if target_shares >= 100:
-                return target_shares
-            else:
-                return 0
+            # Ensure within limits (exits may trade odd lots)
+            return min(target_shares, current_shares, max_shares)
 
         return 0
 
@@ -802,392 +718,196 @@ class BacktestEngine:
     ) -> BacktestResult:
         """Run backtest for a strategy.
 
+        Execution model (causal, no same-bar fills):
+        - A signal computed from data through day i's close executes at day
+          i+1's OPEN (fallback: close if open is unavailable).
+        - Buys pay open*(1+slippage); sells receive open*(1-slippage).
+        - Equity is marked at the raw close each day.
+        - Stop-loss/take-profit are checked intraday against avg cost,
+          gap-aware (open beyond the level fills at the open).
+        - Drawdown reductions measured at close execute at the next open;
+          a full liquidation latches trading off for the remainder.
+
         Args:
             df: DataFrame with price data
             strategy: Strategy to use
-            benchmark: Optional benchmark strategy
-            precomputed_signals: Optional pre-generated signals (for ML strategy with history)
+            benchmark: Optional benchmark strategy (unused, kept for API)
+            precomputed_signals: Optional pre-generated signals aligned to df
         """
         if df.empty:
             raise ValueError("Empty DataFrame")
 
-        # Use precomputed signals if provided, otherwise generate from strategy
-        if precomputed_signals is not None:
-            signals = precomputed_signals
-        else:
-            signals = strategy.generate_signals(df)
+        signals = (
+            precomputed_signals
+            if precomputed_signals is not None
+            else strategy.generate_signals(df)
+        )
         prices = df["close"].values
+        opens = df["open"].values if "open" in df.columns else prices
+        highs = df["high"].values if "high" in df.columns else prices
+        lows = df["low"].values if "low" in df.columns else prices
         dates = df["date"].values if "date" in df.columns else df.index
 
-        # Calculate ATR for volatility-based position sizing
-        # ATR = Average of True Range over 14 periods (standard)
+        # ATR for volatility sizing: only information known before the trade
         if "atr" in df.columns:
             atr_values = df["atr"].values
         else:
-            # Calculate True Range if ATR not available
-            high = df["high"].values if "high" in df.columns else prices
-            low = df["low"].values if "low" in df.columns else prices
             tr = np.maximum(
-                high - low,
+                highs - lows,
                 np.maximum(
-                    np.abs(high - np.roll(prices, 1)), np.abs(low - np.roll(prices, 1))
+                    np.abs(highs - np.roll(prices, 1)),
+                    np.abs(lows - np.roll(prices, 1)),
                 ),
             )
-            tr[0] = high[0] - low[0]
-            atr_values = np.convolve(tr, np.ones(14) / 14, mode="valid")
-            # Pad to match prices length
-            if len(atr_values) < len(prices):
-                atr_values = np.pad(
-                    atr_values, (len(prices) - len(atr_values), 0), mode="edge"
-                )
+            tr[0] = highs[0] - lows[0]
+            atr_values = pd.Series(tr).rolling(14, min_periods=1).mean().values
 
-        # Initialize
+        def trade_date(i):
+            d = dates[i]
+            return d if hasattr(d, "date") else pd.Timestamp(d)
+
         cash = self.initial_cash
-        position = 0  # 0 = no stock, 1 = long
         shares = 0
-        avg_cost = 0.0  # Average cost basis for position
-        entry_price = 0.0  # Track entry price for stop loss
-        trades = []
+        avg_cost = 0.0
+        trades: List[Trade] = []
         equity = [self.initial_cash]
-        current_drawdown = 0
-        max_drawdown = 0
+        max_drawdown = 0.0
         peak_equity = self.initial_cash
+        pending_risk_frac = 0.0  # Drawdown reduction queued for next open
+        trading_halted = False
+        locked_today = 0  # Shares bought today (T+1: not sellable same day)
+        winning_sells = 0
+        total_sells = 0
 
         buy_hold_shares = self.initial_cash / prices[0]
         buy_hold_equity = [buy_hold_shares * p for p in prices]
 
-        # Handle initial position at index 0
-        # Calculate position size for consistent initial allocation
-        first_price = prices[0] * (1 - self.slippage)
-        first_atr = atr_values[0] if len(atr_values) > 0 else first_price * 0.02
+        def do_sell(qty: int, base_price: float, i: int) -> None:
+            nonlocal cash, shares, avg_cost, winning_sells, total_sells
+            qty = min(qty, shares - locked_today)
+            if qty <= 0:
+                return
+            exec_price = base_price * (1 - self.slippage)
+            proceeds = qty * exec_price
+            comm = proceeds * self.commission
+            tax = proceeds * self.sell_tax
+            cash += proceeds - comm - tax
+            if avg_cost > 0 and exec_price > avg_cost:
+                winning_sells += 1
+            total_sells += 1
+            trades.append(Trade(trade_date(i), "sell", exec_price, qty, comm, tax))
+            shares -= qty
+            if shares == 0:
+                avg_cost = 0.0
 
-        # Always use the same logic: calculate position based on risk model
-        # This ensures consistent initial allocation across all strategies
-        # Use only 50% of cash for initial position to leave room for adding
-        target_shares = self._calculate_position_size(
-            signal=1,
-            cash=self.initial_cash * 0.5,  # Use 50% of cash for initial position
-            current_price=first_price,
-            prev_price=first_price,
-            position=0,
-            entry_price=first_price,
-            avg_cost=first_price,
-            atr=first_atr,
-        )
-        # Limit to affordable shares
-        shares = min(target_shares, int(self.initial_cash * 0.5 / first_price))
-
-        # For expensive stocks (>100), allow smaller minimum (50 shares)
-        min_lot = 50 if first_price > 100 else 100
-        if shares < min_lot and int(self.initial_cash / first_price) >= min_lot:
-            shares = min_lot
-
-        if position == 0 and shares >= min_lot:
-            cost = shares * first_price
+        def do_buy(qty: int, base_price: float, i: int) -> None:
+            nonlocal cash, shares, avg_cost, locked_today
+            if qty <= 0:
+                return
+            exec_price = base_price * (1 + self.slippage)
+            cost = qty * exec_price
             comm = cost * self.commission
-            cash = self.initial_cash - cost - comm
-            position = 1
-            entry_price = first_price
-            avg_cost = first_price
-            trades.append(
-                Trade(
-                    date=dates[0]
-                    if hasattr(dates[0], "date")
-                    else pd.Timestamp(dates[0]),
-                    action="buy",
-                    price=first_price,
-                    quantity=shares,
-                    commission=comm,
-                )
-            )
+            if cost + comm > cash:
+                return
+            cash -= cost + comm
+            avg_cost = (shares * avg_cost + qty * exec_price) / (shares + qty)
+            shares += qty
+            if self.t_plus_one:
+                locked_today += qty
+            trades.append(Trade(trade_date(i), "buy", exec_price, qty, comm))
 
         for i in range(1, len(prices)):
-            current_price = prices[i] * (
-                1 + self.slippage if position == 1 else 1 - self.slippage
-            )
+            open_price = opens[i]
+            locked_today = 0
 
-            # Calculate equity
-            if position == 1:
-                equity_value = cash + shares * current_price
-            else:
-                equity_value = cash
+            # 1) Execute drawdown reduction queued at yesterday's close
+            if pending_risk_frac > 0 and shares > 0:
+                qty = shares if pending_risk_frac >= 1.0 else int(shares * pending_risk_frac)
+                do_sell(qty, open_price, i)
+                if pending_risk_frac >= 1.0:
+                    trading_halted = True
+            pending_risk_frac = 0.0
 
+            # 2) Execute yesterday's signal at today's open
+            if not trading_halted:
+                sig = signals.iloc[i - 1]
+                prev_atr = atr_values[i - 1] if i - 1 < len(atr_values) else open_price * 0.02
+                if sig == 1:
+                    target = self._calculate_position_size(
+                        signal=1,
+                        cash=cash,
+                        current_price=open_price,
+                        prev_price=prices[i - 1],
+                        position=1 if shares > 0 else 0,
+                        entry_price=avg_cost,
+                        avg_cost=avg_cost,
+                        atr=prev_atr,
+                        shares=shares,
+                    )
+                    max_affordable = int(
+                        cash / (open_price * (1 + self.slippage) * (1 + self.commission))
+                    )
+                    qty = min(target, max_affordable, self.max_shares_per_trade)
+                    qty = (qty // self.lot_size) * self.lot_size
+                    do_buy(qty, open_price, i)
+                elif sig == -1 and shares > 0:
+                    target = self._calculate_position_size(
+                        signal=-1,
+                        cash=cash,
+                        current_price=open_price,
+                        prev_price=prices[i - 1],
+                        position=1,
+                        entry_price=avg_cost,
+                        avg_cost=avg_cost,
+                        atr=prev_atr,
+                        shares=shares,
+                    )
+                    qty = min(target, shares - locked_today, self.max_shares_per_trade)
+                    if qty <= 0:
+                        qty = shares - locked_today  # Exit intent: sell what we can
+                    do_sell(qty, open_price, i)
+
+            # 3) Intraday stop-loss / take-profit vs average cost (gap-aware)
+            if shares > locked_today and avg_cost > 0:
+                if self.stop_loss > 0:
+                    stop_price = avg_cost * (1 - self.stop_loss)
+                    if open_price <= stop_price:
+                        do_sell(shares, open_price, i)
+                    elif lows[i] <= stop_price:
+                        do_sell(shares, stop_price, i)
+                if shares > locked_today and self.take_profit > 0:
+                    tp_price = avg_cost * (1 + self.take_profit)
+                    if open_price >= tp_price:
+                        do_sell(shares, open_price, i)
+                    elif highs[i] >= tp_price:
+                        do_sell(shares, tp_price, i)
+
+            # 4) Mark equity at the raw close; queue drawdown actions
+            equity_value = cash + shares * prices[i]
             equity.append(equity_value)
-
-            # Track drawdown
             peak_equity = max(peak_equity, equity_value)
             current_drawdown = (peak_equity - equity_value) / peak_equity
             max_drawdown = max(max_drawdown, current_drawdown)
 
-            # Graduated risk control: reduce position based on drawdown severity
-            risk_control_triggered = False
-            if self.max_drawdown_threshold > 0:
-                # Graduated risk reduction levels
+            if self.max_drawdown_threshold > 0 and shares > 0:
                 if current_drawdown >= self.max_drawdown_threshold:
-                    # Level 3: Close all positions (severe drawdown)
-                    risk_control_triggered = True
-                    if position == 1:
-                        # Force sell all shares
-                        proceeds = shares * current_price
-                        comm = proceeds * self.commission
-                        cash = cash + proceeds - comm
-                        trades.append(
-                            Trade(
-                                date=dates[i]
-                                if hasattr(dates[i], "date")
-                                else pd.Timestamp(dates[i]),
-                                action="sell",
-                                price=current_price,
-                                quantity=shares,
-                                commission=comm,
-                            )
-                        )
-                        shares = 0
-                        position = 0
+                    pending_risk_frac = 1.0
                 elif current_drawdown >= self.max_drawdown_threshold * 0.75:
-                    # Level 2: Reduce position by 50% (moderate drawdown)
-                    if position == 1 and shares > 100:
-                        shares_to_sell = shares // 2
-                        if shares_to_sell >= 50:  # Minimum lot size
-                            proceeds = shares_to_sell * current_price
-                            comm = proceeds * self.commission
-                            cash = cash + proceeds - comm
-                            trades.append(
-                                Trade(
-                                    date=dates[i]
-                                    if hasattr(dates[i], "date")
-                                    else pd.Timestamp(dates[i]),
-                                    action="sell",
-                                    price=current_price,
-                                    quantity=shares_to_sell,
-                                    commission=comm,
-                                )
-                            )
-                            shares -= shares_to_sell
+                    pending_risk_frac = 0.5
                 elif current_drawdown >= self.max_drawdown_threshold * 0.5:
-                    # Level 1: Reduce position by 25% (mild drawdown)
-                    if position == 1 and shares > 200:
-                        shares_to_sell = shares // 4
-                        if shares_to_sell >= 50:  # Minimum lot size
-                            proceeds = shares_to_sell * current_price
-                            comm = proceeds * self.commission
-                            cash = cash + proceeds - comm
-                            trades.append(
-                                Trade(
-                                    date=dates[i]
-                                    if hasattr(dates[i], "date")
-                                    else pd.Timestamp(dates[i]),
-                                    action="sell",
-                                    price=current_price,
-                                    quantity=shares_to_sell,
-                                    commission=comm,
-                                )
-                            )
-                            shares -= shares_to_sell
+                    pending_risk_frac = 0.25
 
-            # Check stop loss and take profit first (these override signals)
-            stop_loss_triggered = False
-            take_profit_triggered = False
+        final_equity = cash + shares * prices[-1]
 
-            if position == 1 and entry_price > 0:
-                price_change = (current_price - entry_price) / entry_price
-
-                if self.stop_loss > 0 and price_change <= -self.stop_loss:
-                    stop_loss_triggered = True
-                elif self.take_profit > 0 and price_change >= self.take_profit:
-                    take_profit_triggered = True
-
-            # Execute signals (only if not stopped out, took profit, or risk controlled)
-            if (
-                not stop_loss_triggered
-                and not take_profit_triggered
-                and not risk_control_triggered
-            ):
-                # Buy signal - support both new position and adding to existing position
-                if signals.iloc[i] == 1:
-                    prev_day_price = prices[i - 1]
-                    current_atr = (
-                        atr_values[i] if i < len(atr_values) else current_price * 0.02
-                    )
-                    target_shares = self._calculate_position_size(
-                        signal=1,
-                        cash=cash,
-                        current_price=current_price,
-                        prev_price=prev_day_price,
-                        position=position,
-                        entry_price=current_price if position == 0 else entry_price,
-                        avg_cost=current_price if position == 0 else avg_cost,
-                        atr=current_atr,
-                    )
-                    # Can't buy more than cash allows
-                    max_affordable = int(cash / (current_price * (1 + self.commission)))
-                    shares_to_buy = min(
-                        target_shares, max_affordable, self.max_shares_per_trade
-                    )
-
-                    # Check if we can add to position (max position limit)
-                    if position == 1:
-                        # Adding to existing position - limit to max_lots_per_trade
-                        max_additional = self.max_shares_per_trade
-                        shares_to_buy = min(shares_to_buy, max_additional)
-
-                    # Minimum lot size: 50 for expensive stocks, 100 otherwise
-                    min_lot = 50 if current_price > 100 else 100
-                    if shares_to_buy >= min_lot:  # At least min lot
-                        cost = shares_to_buy * current_price
-                        comm = cost * self.commission
-                        cash = cash - cost - comm
-
-                        # Update position
-                        if position == 0:
-                            # New position
-                            shares = shares_to_buy
-                            entry_price = current_price
-                            avg_cost = current_price
-                            position = 1
-                        else:
-                            # Adding to existing position
-                            total_shares = shares + shares_to_buy
-                            avg_cost = (
-                                shares * avg_cost + shares_to_buy * current_price
-                            ) / total_shares
-                            shares = total_shares
-
-                        trades.append(
-                            Trade(
-                                date=dates[i]
-                                if hasattr(dates[i], "date")
-                                else pd.Timestamp(dates[i]),
-                                action="buy",
-                                price=current_price,
-                                quantity=shares_to_buy,
-                                commission=comm,
-                            )
-                        )
-
-                elif signals.iloc[i] == -1 and position == 1:
-                    # Sell with dynamic sizing
-                    prev_day_price = prices[i - 1]
-                    current_atr = (
-                        atr_values[i] if i < len(atr_values) else current_price * 0.02
-                    )
-                    target_shares = self._calculate_position_size(
-                        signal=-1,
-                        cash=cash,
-                        current_price=current_price,
-                        prev_price=prev_day_price,
-                        position=position,
-                        entry_price=entry_price,
-                        avg_cost=avg_cost,
-                        atr=current_atr,
-                        shares=shares,
-                    )
-                    shares_to_sell = min(
-                        target_shares, shares, self.max_shares_per_trade
-                    )
-
-                    # Force minimum 1 lot sell if we have a sell signal and enough shares
-                    if shares_to_sell < 50 and shares >= 50:
-                        shares_to_sell = min(50, shares)
-                    elif shares_to_sell == 0 and shares > 0:
-                        # If we have shares but calculated 0, sell all shares
-                        shares_to_sell = shares
-
-                    if shares_to_sell >= 50:  # At least 50 shares (reduced from 100)
-                        proceeds = shares_to_sell * current_price
-                        comm = proceeds * self.commission
-                        cash = cash + proceeds - comm
-                        shares -= shares_to_sell
-                        trades.append(
-                            Trade(
-                                date=dates[i]
-                                if hasattr(dates[i], "date")
-                                else pd.Timestamp(dates[i]),
-                                action="sell",
-                                price=current_price,
-                                quantity=shares_to_sell,
-                                commission=comm,
-                            )
-                        )
-
-                        if shares == 0:
-                            position = 0
-                            entry_price = 0.0
-                            avg_cost = 0.0
-
-            # Execute stop loss if triggered
-            if stop_loss_triggered and position == 1:
-                proceeds = shares * current_price
-                comm = proceeds * self.commission
-                cash = cash + proceeds - comm
-                trades.append(
-                    Trade(
-                        date=dates[i]
-                        if hasattr(dates[i], "date")
-                        else pd.Timestamp(dates[i]),
-                        action="sell",
-                        price=current_price,
-                        quantity=shares,
-                        commission=comm,
-                    )
-                )
-                position = 0
-                entry_price = 0.0
-                avg_cost = 0.0
-                shares = 0
-
-            # Execute take profit if triggered
-            elif take_profit_triggered and position == 1:
-                proceeds = shares * current_price
-                comm = proceeds * self.commission
-                cash = cash + proceeds - comm
-                trades.append(
-                    Trade(
-                        date=dates[i]
-                        if hasattr(dates[i], "date")
-                        else pd.Timestamp(dates[i]),
-                        action="sell",
-                        price=current_price,
-                        quantity=shares,
-                        commission=comm,
-                    )
-                )
-                position = 0
-                entry_price = 0.0
-                avg_cost = 0.0
-                shares = 0
-
-        # Final equity
-        final_price = prices[-1]
-        final_equity = cash + shares * final_price if position == 1 else cash
-
-        # Calculate returns
         strategy_returns = pd.Series(equity).pct_change().dropna()
-        pd.Series(buy_hold_equity).pct_change().dropna()
-
-        # Sharpe ratio (annualized)
         if len(strategy_returns) > 0 and strategy_returns.std() > 0:
             sharpe = (strategy_returns.mean() / strategy_returns.std()) * np.sqrt(252)
         else:
             sharpe = 0
 
-        # Win rate (based on sell trades)
-        sell_trades = [t for t in trades if t.action == "sell"]
-        winning_trades = 0
-        for t in sell_trades:
-            # Find corresponding buy trade before this sell
-            buy_trades = [
-                bt for bt in trades if bt.action == "buy" and bt.date < t.date
-            ]
-            if buy_trades:
-                last_buy = buy_trades[-1]
-                if t.price > last_buy.price:  # Sold higher than bought
-                    winning_trades += 1
+        win_rate = winning_sells / total_sells if total_sells else 0
 
-        win_rate = winning_trades / len(sell_trades) if sell_trades else 0
-
-        # Total returns
-        # For Buy & Hold strategy, use pure price return (no trading costs)
+        # Buy & Hold benchmark reports pure price return (cost-free by design)
         if isinstance(strategy, BuyAndHoldStrategy):
             total_return = strategy.calculate_return(df)
         else:
@@ -1212,31 +932,29 @@ class BacktestEngine:
         df: pd.DataFrame,
         strategies: List[Strategy],
         full_history_df: Optional[pd.DataFrame] = None,
+        signals_cache: Optional[dict] = None,
     ) -> pd.DataFrame:
         """Compare multiple strategies.
 
         Args:
             df: DataFrame with backtest period data
             strategies: List of strategies to compare
-            full_history_df: Full history DataFrame (for ML strategy signal generation)
+            full_history_df: Full history DataFrame for signal generation.
+                All strategies (not just ML) get full history so indicator
+                warm-up is consistent; a 40-day box strategy otherwise emits
+                nothing inside a 30-day backtest window.
+            signals_cache: Optional dict; full-history signals are stored per
+                strategy name so callers can reuse them without retraining.
         """
         results = []
 
         for strategy in strategies:
-            # For ML-based strategies, use full history to generate signals
-            if (
-                isinstance(
-                    strategy,
-                    (
-                        MLStrategy,
-                        HybridStrategy,
-                        RollingMLStrategy,
-                        RollingHybridStrategy,
-                    ),
-                )
-                and full_history_df is not None
+            if full_history_df is not None and not isinstance(
+                strategy, BuyAndHoldStrategy
             ):
                 signals = strategy.generate_signals(full_history_df)
+                if signals_cache is not None:
+                    signals_cache[strategy.name] = signals
                 # Extract only signals for the backtest period
                 signals = signals.iloc[-len(df) :]
                 result = self.run(df, strategy, precomputed_signals=signals)
@@ -1287,5 +1005,6 @@ def run_backtest(
         initial_cash=initial_cash or config.get("initial_cash", 100000),
         commission=config.get("commission", 0.001),
         slippage=config.get("slippage", 0.001),
+        max_drawdown_threshold=config.get("max_drawdown_threshold", 0.20),
     )
     return engine.run(df, strategy)

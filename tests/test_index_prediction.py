@@ -1,18 +1,17 @@
 """Unit tests for A-share index features and prediction."""
 
+import sys
 import unittest
 from pathlib import Path
-import pandas as pd
-import numpy as np
 
-import sys
+import numpy as np
+import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.data_providers.fetch_stock_data import A_SHARE_INDICES, fetch_index_data
 from src.features.index_features import (
     INDEX_NAMES,
-    extract_index_features,
     get_index_name,
 )
 
@@ -88,10 +87,9 @@ class TestIndexPredictionIntegration(unittest.TestCase):
 
     def test_predict_script_accepts_index_arg(self):
         """Test that predict.py accepts --index argument."""
-        import argparse
-        from scripts.predict import parse_args
-
         import sys
+
+        from scripts.predict import parse_args
 
         old_argv = sys.argv
         try:
@@ -112,8 +110,9 @@ class TestIndexPredictionIntegration(unittest.TestCase):
 
     def test_predict_script_requires_stock_or_index(self):
         """Test that predict.py requires either --stock or --index."""
-        from scripts.predict import parse_args
         import sys
+
+        from scripts.predict import parse_args
 
         old_argv = sys.argv
         try:

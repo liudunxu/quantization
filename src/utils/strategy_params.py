@@ -238,6 +238,24 @@ class StrategyParamManager:
                 ON market_params(stock_code, market)
             """)
 
+            # Migration: NULL stock_code defeats UNIQUE (SQLite treats NULLs
+            # as distinct), so INSERT OR REPLACE accumulated duplicate rows
+            # and reads returned the OLDEST params. Normalize to '' and keep
+            # only the newest row per key.
+            for table, key_cols in (
+                ("market_params", "market"),
+                ("strategy_params", "market, strategy_name"),
+            ):
+                conn.execute(f"""
+                    DELETE FROM {table} WHERE id NOT IN (
+                        SELECT MAX(id) FROM {table}
+                        GROUP BY COALESCE(stock_code, ''), {key_cols}
+                    )
+                """)
+                conn.execute(
+                    f"UPDATE {table} SET stock_code = '' WHERE stock_code IS NULL"
+                )
+
             conn.commit()
 
     def _init_default_params(self) -> None:
@@ -252,8 +270,8 @@ class StrategyParamManager:
                 for market, params in DEFAULT_MARKET_PARAMS.items():
                     conn.execute(
                         """
-                        INSERT OR IGNORE INTO market_params (market, params, description)
-                        VALUES (?, ?, ?)
+                        INSERT OR IGNORE INTO market_params (stock_code, market, params, description)
+                        VALUES ('', ?, ?, ?)
                         """,
                         (
                             market,
@@ -266,8 +284,8 @@ class StrategyParamManager:
                 for strategy, params in DEFAULT_RULE_PARAMS.items():
                     conn.execute(
                         """
-                        INSERT OR IGNORE INTO strategy_params (market, strategy_name, params, description)
-                        VALUES (?, ?, ?, ?)
+                        INSERT OR IGNORE INTO strategy_params (stock_code, market, strategy_name, params, description)
+                        VALUES ('', ?, ?, ?, ?)
                         """,
                         (
                             "default",
@@ -300,6 +318,20 @@ class StrategyParamManager:
             if redis_val is not None:
                 logger.debug("Redis hit: stock-specific market params for %s", stock_code)
                 return redis_val
+            # Stock Redis key expired: the SQLite stock row still outranks a
+            # live market-level Redis key (priority stock > market > default).
+            with sqlite3.connect(self.db_path) as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.execute(
+                    "SELECT params FROM market_params WHERE stock_code = ? AND market = ? "
+                    "ORDER BY updated_at DESC LIMIT 1",
+                    (stock_code, market),
+                )
+                row = cursor.fetchone()
+                if row:
+                    params = json.loads(row["params"])
+                    self._redis_set(self._market_redis_key(market, stock_code), params)
+                    return params
 
         redis_val = self._redis_get(self._market_redis_key(market))
         if redis_val is not None:
@@ -318,7 +350,8 @@ class StrategyParamManager:
             # Priority 1: Stock-specific market params
             if stock_code:
                 cursor = conn.execute(
-                    "SELECT params FROM market_params WHERE stock_code = ? AND market = ?",
+                    "SELECT params FROM market_params WHERE stock_code = ? AND market = ? "
+                    "ORDER BY updated_at DESC LIMIT 1",
                     (stock_code, market),
                 )
                 row = cursor.fetchone()
@@ -330,7 +363,8 @@ class StrategyParamManager:
 
             # Priority 2: Market-level params
             cursor = conn.execute(
-                "SELECT params FROM market_params WHERE stock_code IS NULL AND market = ?",
+                "SELECT params FROM market_params WHERE stock_code = '' AND market = ? "
+                "ORDER BY updated_at DESC LIMIT 1",
                 (market,),
             )
             row = cursor.fetchone()
@@ -342,7 +376,8 @@ class StrategyParamManager:
 
             # Priority 3: Default params
             cursor = conn.execute(
-                "SELECT params FROM market_params WHERE stock_code IS NULL AND market = 'default'",
+                "SELECT params FROM market_params WHERE stock_code = '' AND market = 'default' "
+                "ORDER BY updated_at DESC LIMIT 1",
             )
             row = cursor.fetchone()
             if row:
@@ -380,6 +415,26 @@ class StrategyParamManager:
                     "Redis hit: stock-specific params for %s/%s", stock_code, strategy_name
                 )
                 return redis_val
+            # Stock Redis key expired: SQLite stock row outranks market-level
+            # Redis hits (priority stock > market > default).
+            with sqlite3.connect(self.db_path) as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.execute(
+                    """
+                    SELECT params FROM strategy_params
+                    WHERE stock_code = ? AND market = ? AND strategy_name = ?
+                    ORDER BY updated_at DESC LIMIT 1
+                    """,
+                    (stock_code, market, strategy_name),
+                )
+                row = cursor.fetchone()
+                if row:
+                    params = json.loads(row["params"])
+                    self._redis_set(
+                        self._strategy_redis_key(strategy_name, market, stock_code),
+                        params,
+                    )
+                    return params
 
         redis_val = self._redis_get(self._strategy_redis_key(strategy_name, market))
         if redis_val is not None:
@@ -401,6 +456,7 @@ class StrategyParamManager:
                     """
                     SELECT params FROM strategy_params
                     WHERE stock_code = ? AND market = ? AND strategy_name = ?
+                    ORDER BY updated_at DESC LIMIT 1
                     """,
                     (stock_code, market, strategy_name),
                 )
@@ -419,7 +475,8 @@ class StrategyParamManager:
             cursor = conn.execute(
                 """
                 SELECT params FROM strategy_params
-                WHERE stock_code IS NULL AND market = ? AND strategy_name = ?
+                WHERE stock_code = '' AND market = ? AND strategy_name = ?
+                ORDER BY updated_at DESC LIMIT 1
                 """,
                 (market, strategy_name),
             )
@@ -434,7 +491,8 @@ class StrategyParamManager:
             cursor = conn.execute(
                 """
                 SELECT params FROM strategy_params
-                WHERE stock_code IS NULL AND market = 'default' AND strategy_name = ?
+                WHERE stock_code = '' AND market = 'default' AND strategy_name = ?
+                ORDER BY updated_at DESC LIMIT 1
                 """,
                 (strategy_name,),
             )
@@ -469,7 +527,7 @@ class StrategyParamManager:
                 INSERT OR REPLACE INTO market_params (stock_code, market, params, description, updated_at)
                 VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
                 """,
-                (stock_code, market, json.dumps(params), description),
+                (stock_code or "", market, json.dumps(params), description),
             )
             conn.commit()
             logger.info("Set market params for %s/%s", stock_code or "default", market)
@@ -501,7 +559,7 @@ class StrategyParamManager:
                 (stock_code, market, strategy_name, params, description, updated_at)
                 VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 """,
-                (stock_code, market, strategy_name, json.dumps(params), description),
+                (stock_code or "", market, strategy_name, json.dumps(params), description),
             )
             conn.commit()
             logger.info(
@@ -530,7 +588,7 @@ class StrategyParamManager:
                 )
             else:
                 conn.execute(
-                    "DELETE FROM market_params WHERE stock_code IS NULL AND market = ?",
+                    "DELETE FROM market_params WHERE stock_code = '' AND market = ?",
                     (market,),
                 )
             conn.commit()
@@ -559,7 +617,7 @@ class StrategyParamManager:
                 conn.execute(
                     """
                     DELETE FROM strategy_params
-                    WHERE stock_code IS NULL AND market = ? AND strategy_name = ?
+                    WHERE stock_code = '' AND market = ? AND strategy_name = ?
                     """,
                     (market, strategy_name),
                 )

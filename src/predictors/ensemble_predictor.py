@@ -40,6 +40,11 @@ class EnsemblePredictor:
         # 模型准确率用于置信度校准
         self.model_accuracy = self.config.get("model_accuracy", 0.5)
 
+        # 独立信息源权重。动量/趋势/策略叠加/多时间框架同源（都来自
+        # 价格/均线/RSI/MACD），合并为一张"趋势综合"票，避免重复计权。
+        self.sentiment_weight = self.config.get("sentiment_weight", 0.10)
+        self.trend_family_weight = self.config.get("trend_family_weight", 0.20)
+
         # 策略叠加配置
         self.stacking_strategies = self.config.get("stacking_strategies", [])
 
@@ -150,6 +155,11 @@ class EnsemblePredictor:
         """获取ML模型预测"""
         try:
             action, confidence = model.predict(latest_df)
+            # Normalize at the boundary: StockTradingModel returns int
+            # (1/0/-1), MultiModelEnsemble returns strings. Downstream
+            # compares against "BUY"/"SELL", so ints silently never matched.
+            if isinstance(action, (int, float)):
+                action = {1: "BUY", -1: "SELL"}.get(int(action), "HOLD")
             probabilities = model.predict_proba(latest_df)
 
             # 处理概率格式
@@ -604,8 +614,6 @@ class EnsemblePredictor:
         box_bottom = latest.get("box_bottom", price * 0.95)
         high_20d = latest.get("high_20d", price)
         low_20d = latest.get("low_20d", price)
-        latest.get("bb_upper", price * 1.02)
-        latest.get("bb_lower", price * 0.98)
 
         if pd.isna(box_top):
             box_top = price * 1.05
@@ -688,7 +696,6 @@ class EnsemblePredictor:
 
         # 长期趋势(60日): 价格相对MA60位置
         ma60 = latest.get("ma_60", None)
-        latest.get("ma_120", None)
         price = latest.get("close", 0)
         if ma60 is not None and not pd.isna(ma60) and ma60 > 0:
             long_trend = "UP" if price > ma60 else "DOWN"
@@ -699,7 +706,6 @@ class EnsemblePredictor:
         trends = [short_trend, medium_trend, long_trend]
         up_count = trends.count("UP")
         down_count = trends.count("DOWN")
-        trends.count("NEUTRAL")
 
         if up_count >= 2:
             direction = "UP"
@@ -821,14 +827,7 @@ class EnsemblePredictor:
                 }
             )
 
-        # 市场状态调整
-        regime_multiplier = 1.0
-        if market_regime:
-            if market_regime["regime"] == "trending":
-                regime_multiplier = 1.2  # 趋势市场增强趋势信号
-            elif market_regime["regime"] == "ranging":
-                regime_multiplier = 0.8  # 震荡市场减弱趋势信号
-
+        # 市场状态仅用于展示，不再对分数做乘法放大
         # 支撑阻力信号
         if support_resistance:
             signals.append(
@@ -851,134 +850,83 @@ class EnsemblePredictor:
                 }
             )
 
-        # 计算加权投票
+        # 情绪是独立信息源（新闻），单独计一票
+        if sentiment_result:
+            signals.append(
+                {
+                    "source": "市场情绪",
+                    "direction": sentiment_result["direction"],
+                    "weight": self.sentiment_weight,
+                    "confidence": min(abs(sentiment_result.get("score", 0)) + 0.3, 0.9),
+                }
+            )
+
+        # ========== 加权投票（诚实版） ==========
+        # 动量/趋势强度/策略叠加/多时间框架全部来自同一组价格/均线/RSI/MACD
+        # 序列，当作独立票会把一份信息重复计 4 次。合并为一张"趋势综合"票；
+        # 各分项仍保留在 signals 里仅用于展示。
+        trend_family = {"动量分析", "趋势强度", "策略叠加", "多时间框架"}
+        family = [s for s in signals if s["source"] in trend_family]
+        voting = [s for s in signals if s["source"] not in trend_family]
+        if family:
+            fam_w = sum(s["weight"] for s in family)
+            fam_up = sum(
+                s["weight"] * s["confidence"] for s in family if s["direction"] == "UP"
+            )
+            fam_down = sum(
+                s["weight"] * s["confidence"] for s in family if s["direction"] == "DOWN"
+            )
+            if fam_up > fam_down:
+                fam_dir, fam_conf = "UP", fam_up / fam_w
+            elif fam_down > fam_up:
+                fam_dir, fam_conf = "DOWN", fam_down / fam_w
+            else:
+                fam_dir, fam_conf = "NEUTRAL", 0.5
+            voting.append(
+                {
+                    "source": "趋势综合",
+                    "direction": fam_dir,
+                    "weight": self.trend_family_weight,
+                    "confidence": fam_conf,
+                }
+            )
+
         up_score = sum(
-            s["weight"] * s["confidence"] for s in signals if s["direction"] == "UP"
+            s["weight"] * s["confidence"] for s in voting if s["direction"] == "UP"
         )
         down_score = sum(
-            s["weight"] * s["confidence"] for s in signals if s["direction"] == "DOWN"
+            s["weight"] * s["confidence"] for s in voting if s["direction"] == "DOWN"
         )
-        neutral_score = sum(s["weight"] for s in signals if s["direction"] == "NEUTRAL")
-
-        # 信号数量加成: 当某方向信号数量明显多于另一方时给予加成
-        up_count = sum(1 for s in signals if s["direction"] == "UP")
-        down_count = sum(1 for s in signals if s["direction"] == "DOWN")
-        count_diff = up_count - down_count
-        # 每个信号差异给予0.02的加成(避免微弱加权差异导致方向错误)
-        score_bonus = count_diff * 0.02
-        up_score += max(score_bonus, 0)
-        down_score += max(-score_bonus, 0)
-
-        # 降低中性信号权重，让UP/DOWN信号更容易胜出
-        neutral_score *= 0.3
-
-        # 应用市场状态调整
-        if market_regime and market_regime["regime"] == "trending":
-            # 趋势市场: 增强一致性信号
-            if up_score > down_score:
-                up_score *= regime_multiplier
-            elif down_score > up_score:
-                down_score *= regime_multiplier
+        neutral_score = sum(s["weight"] for s in voting if s["direction"] == "NEUTRAL")
 
         total_score = up_score + down_score + neutral_score
-
         if total_score > 0:
             up_ratio = up_score / total_score
             down_ratio = down_score / total_score
         else:
             up_ratio = down_ratio = 0.33
 
-        # 确定最终方向 - 使用更宽松的阈值(0.38)，更容易给出方向
-        signal_strength = abs(up_score - down_score)
-
-        if up_score > down_score and up_ratio > 0.38:
+        # 方向需要真实的加权多数（>=40%），不再用加法奖金堆出方向。
+        # 已删除：数量加成、中性折扣、趋势市放大、一致性/Top3 加成、
+        # 震荡市减分——这些都是手工制造的置信度，不是概率。
+        if up_ratio > down_ratio and up_ratio >= 0.40:
             direction = "UP"
             confidence = up_ratio
-        elif down_score > up_score and down_ratio > 0.38:
+        elif down_ratio > up_ratio and down_ratio >= 0.40:
             direction = "DOWN"
             confidence = down_ratio
         else:
-            # 当分数接近时，选择分数较高的一方（而不是NEUTRAL）
-            if up_score > down_score:
-                direction = "UP"
-                confidence = 0.5 + (up_ratio - 0.5) * 0.5
-            elif down_score > up_score:
-                direction = "DOWN"
-                confidence = 0.5 + (down_ratio - 0.5) * 0.5
-            else:
-                direction = "NEUTRAL"
-                confidence = 0.45
+            direction = "NEUTRAL"
+            confidence = 0.45
 
-        # 调整置信度 - 更激进地提升置信度
-        if signal_strength > 0.25:
-            confidence = min(confidence + 0.18, 0.95)
-        elif signal_strength > 0.15:
-            confidence = min(confidence + 0.12, 0.92)
-        elif signal_strength > 0.08:
-            confidence = min(confidence + 0.08, 0.88)
-
-        # 信号一致性检查 (借鉴decide.py的共识机制)
-        agreement_count = sum(1 for s in signals if s["direction"] == direction)
-        total_active = sum(1 for s in signals if s["direction"] != "NEUTRAL")
-        if total_active > 0:
-            agreement_ratio = agreement_count / total_active
-            # 共识加成: 如果>=3个信号源同意，增强置信度
-            if agreement_count >= 3:
-                confidence = min(confidence + 0.12, 0.95)
-            elif agreement_count >= 2:
-                confidence = min(confidence + 0.08, 0.92)
-            elif agreement_ratio > 0.6:
-                confidence = min(confidence + 0.05, 0.90)
-
-        # Top3投票机制 (借鉴decide.py)
-        # 按权重排序，选择前3个信号源投票
-        sorted_signals = sorted(signals, key=lambda x: x["weight"], reverse=True)
-        top3_signals = sorted_signals[:3]
-        top3_up = sum(1 for s in top3_signals if s["direction"] == "UP")
-        top3_down = sum(1 for s in top3_signals if s["direction"] == "DOWN")
-        sum(1 for s in top3_signals if s["direction"] == "NEUTRAL")
-
-        # Top3投票加成 - 更激进
-        if top3_up >= 2 and direction == "UP":
-            confidence = min(confidence + 0.10, 0.95)
-        elif top3_down >= 2 and direction == "DOWN":
-            confidence = min(confidence + 0.10, 0.95)
-        elif top3_up == 1 and top3_down == 0 and direction == "UP":
-            confidence = min(confidence + 0.05, 0.90)
-        elif top3_down == 1 and top3_up == 0 and direction == "DOWN":
-            confidence = min(confidence + 0.05, 0.90)
-
-        # 市场状态过滤 - 更宽松
-        if market_regime:
-            # 只在极度震荡市场降低置信度
-            if (
-                market_regime["regime"] == "ranging"
-                and market_regime.get("adx", 20) < 15
-            ):
-                if direction != "NEUTRAL":
-                    confidence = max(confidence - 0.05, 0.40)
-
-        # ========== 置信度校准 ==========
-        # 使用模型准确率来校准置信度，避免过度自信
-        # 如果模型准确率只有20%，置信度不应该超过50%
+        # ========== 置信度校准（单调线性映射） ==========
+        # 用模型准确率约束置信度上限，避免过度自信
         if self.model_accuracy > 0:
-            # 将置信度映射到模型准确率的合理范围内
-            # 最低保真度 = model_accuracy * 0.8
-            # 最高置信度 = min(model_accuracy * 2, 0.85)
             min_confidence = max(self.model_accuracy * 0.8, 0.35)
             max_confidence = min(self.model_accuracy * 2.0, 0.85)
-
-            # 将原始置信度映射到校准范围
-            if confidence > 0.5:
-                # 高置信度部分需要更多压缩
-                calibrated = min_confidence + (confidence - 0.5) * 2 * (
-                    max_confidence - min_confidence
-                )
-            else:
-                calibrated = min_confidence + confidence * (
-                    max_confidence - min_confidence
-                )
-
+            calibrated = min_confidence + confidence * (
+                max_confidence - min_confidence
+            )
             confidence = max(min_confidence, min(calibrated, max_confidence))
 
         # 收集所有解释因素
@@ -1045,13 +993,6 @@ class EnsemblePredictor:
                 and multi_tf_result["consensus"] <= -2
             ):
                 bearish_factors.append(multi_tf_result["explanation"])
-
-        # 高置信度过滤: 更宽松的条件
-        # 只有当两个方向的因素都很少时才降低置信度
-        if len(bullish_factors) == 0 and len(bearish_factors) == 0:
-            confidence = max(confidence - 0.08, 0.35)
-        elif len(bullish_factors) <= 1 and len(bearish_factors) <= 1:
-            confidence = max(confidence - 0.03, 0.40)
 
         return {
             "direction": direction,
