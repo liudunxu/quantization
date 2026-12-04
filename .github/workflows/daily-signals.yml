@@ -31,8 +31,11 @@ jobs:
       - name: Scan watchlist (retrain models)
         run: python scripts/scan.py --slow --min-confidence 0 --top 100 --output json > signals.json
         continue-on-error: true
+      - name: Market regime (basket trend -> suggested exposure)
+        run: python scripts/market_regime.py --max-stocks 60 --out market_regime.json
+        continue-on-error: true
       - name: Build static report
-        run: python scripts/build_report.py signals.json site/
+        run: python scripts/build_report.py signals.json site/ market_regime.json
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site/

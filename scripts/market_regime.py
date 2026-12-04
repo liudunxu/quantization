@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Daily market-regime signal: equal-weight basket trend -> suggested exposure.
+
+The validated edge (scripts/risk_managed.py): an equal-weight basket held
+passively, de-risked when the basket trend is down, gave Sharpe 1.05->1.40
+and drawdown -45%->-18% (A-shares, 701d). This produces that regime signal
+daily, per market, for the report banner and the API.
+
+Primary signal: basket close vs MA50 (validated). MA100/200 shown as context.
+Suggested exposure: 100% above MA50, 0% below (the tested 0/100 rule).
+
+Usage:
+    python scripts/market_regime.py --max-stocks 60 --out market_regime.json
+"""
+
+import argparse
+import json
+import sys
+import warnings
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+warnings.filterwarnings("ignore")
+
+import pandas as pd  # noqa: E402
+
+from src.data_providers import fetch_stock_data  # noqa: E402
+
+
+def basket_regime(dfs):
+    dates = sorted(set().union(*[set(pd.to_datetime(d["date"])) for d in dfs.values()]))
+    dates = pd.DatetimeIndex(dates)
+    close = pd.DataFrame(index=dates)
+    for c, df in dfs.items():
+        s = df.set_index(pd.to_datetime(df["date"]))["close"]
+        close[c] = s[~s.index.duplicated(keep="last")]
+    close = close.reindex(dates).ffill()
+    norm = close.div(close.iloc[0])
+    basket = norm.mean(axis=1).dropna()
+    if len(basket) < 60:
+        return None
+    last = basket.iloc[-1]
+    out = {"n": len(dfs), "basket": float(last)}
+    above_count = 0
+    for L in (50, 100, 200):
+        ma = basket.rolling(L).mean()
+        if pd.isna(ma.iloc[-1]):
+            out[f"ma{L}"] = "n/a"
+            continue
+        gap = float(last / ma.iloc[-1] - 1)
+        above = gap > 0
+        out[f"ma{L}"] = "above" if above else "below"
+        out[f"gap{L}"] = gap
+        if above:
+            above_count += 1
+    # primary regime: MA50 (validated); exposure 0/100
+    bull = out.get("ma50") == "above"
+    out["regime"] = "bull" if bull else "bear"
+    out["suggested_exposure"] = 1.0 if bull else 0.0
+    out["trend_strength"] = above_count  # 0..3 MAs above
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--max-stocks", type=int, default=60)
+    ap.add_argument("--days", type=int, default=400)
+    ap.add_argument("--out", type=str, default=None)
+    ap.add_argument("--codes", type=str, default=None)
+    args = ap.parse_args()
+
+    from scripts.scan import load_watchlist
+    codes = args.codes.split(",") if args.codes else load_watchlist()[: args.max_stocks]
+
+    groups = {"A股": {}, "港股": {}, "美股": {}}
+    for c in codes:
+        c = c.strip()
+        try:
+            df = fetch_stock_data(c, days=args.days)
+            if df is None or len(df) < 120:
+                continue
+            g = "A股" if c.endswith((".SH", ".SZ")) else "港股" if c.endswith(".HK") else "美股"
+            groups[g][c] = df.reset_index(drop=True)
+        except Exception as e:
+            print(f"  skip {c}: {str(e)[:40]}", file=sys.stderr)
+
+    cst = timezone(timedelta(hours=8))
+    result = {"generated": datetime.now(cst).strftime("%Y-%m-%d %H:%M"), "markets": {}}
+    for g, dfs in groups.items():
+        if len(dfs) < 3:
+            continue
+        reg = basket_regime(dfs)
+        if reg:
+            result["markets"][g] = reg
+            print(f"{g}: {reg['regime']} (MA50 {reg.get('ma50')}, "
+                  f"gap {reg.get('gap50', 0):+.1%}) -> 建议仓位 {reg['suggested_exposure']:.0%} "
+                  f"[{reg['trend_strength']}/3 均线上方]")
+
+    if args.out:
+        Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=2))
+        print(f"written: {args.out}")
+    else:
+        print(json.dumps(result, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

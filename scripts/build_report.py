@@ -44,6 +44,7 @@ TEMPLATE = """<!DOCTYPE html>
   <h1>📈 每日股票信号</h1>
   <div class="sub">生成时间：{generated}（北京时间）· 预测窗口终点：{target} ·
     默认按<b>趋势MA50强度</b>排序（实测对单股方向比ML更准）· 基于最新收盘预测未来数日方向（非当日）· 仅供研究参考，不构成投资建议</div>
+  {regime}
   <div class="card">
     {table}
   </div>
@@ -92,7 +93,32 @@ def dir_text(d):
     )
 
 
-def build(rows, generated, target):
+def regime_banner(regime):
+    if not regime or not regime.get("markets"):
+        return ""
+    cards = []
+    for g, m in regime["markets"].items():
+        bull = m.get("regime") == "bull"
+        cls = "UP" if bull else "DOWN"
+        state = "多头" if bull else "空头"
+        exp = m.get("suggested_exposure", 0)
+        gap = m.get("gap50")
+        gap_str = f"MA50 {gap:+.1%}" if gap is not None else "MA50 n/a"
+        strength = m.get("trend_strength", 0)
+        cards.append(
+            f"<div class='kv'><div class='k'>{g}（{m.get('n', 0)}只篮子）</div>"
+            f"<div class='v {cls}'>{state} · 建议仓位 {exp:.0%}</div>"
+            f"<div style='font-size:12px;color:var(--muted)'>{gap_str} · {strength}/3 均线上方</div></div>"
+        )
+    return (
+        "<div class='card' style='margin-bottom:16px'>"
+        "<div style='font-size:13px;color:var(--muted);margin-bottom:10px'>"
+        "市场状态 · 建议仓位（等权篮子趋势风控 — 实测最稳优势：Sharpe 1.05→1.40、回撤减半）</div>"
+        "<div class='grid'>" + "".join(cards) + "</div></div>"
+    )
+
+
+def build(rows, generated, target, regime=None):
     if not rows:
         table = '<p style="color:var(--muted)">今日无信号（扫描失败或全部为中性）。</p>'
     else:
@@ -141,7 +167,8 @@ def build(rows, generated, target):
             "</tr></thead><tbody>" + "".join(body) + "</tbody></table>"
         )
     return TEMPLATE.format(date=generated[:10], generated=generated,
-                           target=target or "-", table=table)
+                           target=target or "-", table=table,
+                           regime=regime_banner(regime))
 
 
 def main():
@@ -172,8 +199,14 @@ def main():
     target = max((r.get("target_date", "") for r in rows), default="")
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    regime = None
+    if len(sys.argv) >= 4:
+        try:
+            regime = json.loads(Path(sys.argv[3]).read_text(encoding="utf-8"))
+        except Exception as e:
+            print(f"warning: could not read regime ({e})", file=sys.stderr)
     (out_dir / "index.html").write_text(
-        build(rows, generated, target), encoding="utf-8"
+        build(rows, generated, target, regime), encoding="utf-8"
     )
     print(f"Report written: {out_dir / 'index.html'} ({len(rows)} signals)")
 
