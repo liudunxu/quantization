@@ -487,14 +487,17 @@ def run_prediction(
     if "date" in df.columns and not df.empty:
         last_date = pd.to_datetime(df["date"].max())
         prediction["prediction_date"] = last_date.strftime("%Y-%m-%d")
-        target = last_date + pd.Timedelta(days=1)
-        while target.weekday() >= 5:
-            target += pd.Timedelta(days=1)
+        prediction["horizon_days"] = forward_days
+        # Target = end of the prediction window (forward_days trading days),
+        # NOT just the next day — the model predicts the cumulative move over
+        # forward_days, so showing +1 day was misleading.
+        target = last_date + pd.tseries.offsets.BDay(forward_days)
         prediction["target_date"] = target.strftime("%Y-%m-%d")
     else:
         now = pd.Timestamp.now()
         prediction["prediction_date"] = now.strftime("%Y-%m-%d")
-        prediction["target_date"] = (now + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+        prediction["horizon_days"] = forward_days
+        prediction["target_date"] = (now + pd.tseries.offsets.BDay(forward_days)).strftime("%Y-%m-%d")
 
     prediction["model_accuracy"] = accuracy
     prediction["precision_up"] = eval_metrics["precision_up"]
