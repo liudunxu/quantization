@@ -24,7 +24,7 @@ class CompanyEventsFeatures(BaseFeatureExtractor):
     def __init__(self, cache: Optional[FeatureCache] = None):
         """Initialize CompanyEventsFeatures."""
         super().__init__(cache)
-        self._dividend_data = None
+        self._dividend_cache: dict = {}
 
     @property
     def feature_type(self) -> str:
@@ -41,26 +41,36 @@ class CompanyEventsFeatures(BaseFeatureExtractor):
             logger.warning("akshare not installed")
             return None
 
-    def _get_dividend_data(self) -> pd.DataFrame:
-        """获取分红数据并缓存在内存中"""
-        if self._dividend_data is not None:
-            return self._dividend_data
+    def _get_dividend_data(self, stock_code: str) -> pd.DataFrame:
+        """获取该股票的分红历史并缓存在内存中。
 
+        旧接口 news_trade_notify_dividend_baidu 已被 akshare 移除；
+        改用 stock_fhps_detail_em（东财分红送配明细，含除权除息日）。
+        """
+        code = stock_code.split(".")[0]
+        if code in self._dividend_cache:
+            return self._dividend_cache[code]
+
+        empty = pd.DataFrame()
         try:
             akshare_lib = self._get_akshare()
             if akshare_lib is None:
-                return pd.DataFrame()
+                return empty
 
-            df = akshare_lib.news_trade_notify_dividend_baidu()
-            if df is not None and not df.empty:
-                df["除权日"] = pd.to_datetime(df["除权日"])
-                self._dividend_data = df
-                logger.info(f"Fetched {len(df)} dividend records")
+            df = akshare_lib.stock_fhps_detail_em(symbol=code)
+            if df is not None and not df.empty and "除权除息日" in df.columns:
+                df = df.rename(columns={"除权除息日": "除权日"})
+                df["除权日"] = pd.to_datetime(df["除权日"], errors="coerce")
+                df["股票代码"] = code
+                df = df.dropna(subset=["除权日"])
+                self._dividend_cache[code] = df
+                logger.info(f"Fetched {len(df)} dividend records for {code}")
                 return df
         except Exception as e:
-            logger.warning(f"Failed to fetch dividend data: {e}")
+            logger.warning(f"Failed to fetch dividend data for {code}: {e}")
 
-        return pd.DataFrame()
+        self._dividend_cache[code] = empty
+        return empty
 
     def extract(self, stock_code: str, **kwargs) -> pd.DataFrame:
         """Extract company events features for a stock.
@@ -90,7 +100,7 @@ class CompanyEventsFeatures(BaseFeatureExtractor):
         df["days_since_last_dividend"] = 0
 
         try:
-            dividend_df = self._get_dividend_data()
+            dividend_df = self._get_dividend_data(stock_code)
             if not dividend_df.empty:
                 # 筛选该股票的分红记录
                 stock_dividend = dividend_df[dividend_df["股票代码"] == code]

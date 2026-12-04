@@ -80,8 +80,11 @@ class MoneyFlowFeatures(BaseFeatureExtractor):
             market = "sh"  # Default to Shanghai
 
         try:
-            # Fetch money flow data
-            mf_df = akshare.stock_individual_fund_flow(stock=symbol, market=market)
+            # Fetch money flow data (akshare >= 1.20.45 renamed
+            # stock_individual_fund_flow -> stock_fund_flow_individual_hist_em)
+            mf_df = akshare.stock_fund_flow_individual_hist_em(
+                symbol=symbol, market=market
+            )
 
             if mf_df is None or mf_df.empty:
                 return pd.DataFrame()

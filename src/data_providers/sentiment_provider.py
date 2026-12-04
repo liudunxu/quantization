@@ -175,8 +175,7 @@ class SentimentProvider(BaseDataProvider):
 
         使用可用的新闻API:
         1. stock_news_main_cx - 财新新闻 (通用财经)
-        2. news_cctv - 央视新闻 (通用新闻)
-        3. news_economic_baidu - 百度财经日历
+        2. alternative_news_cctv - 央视新闻 (通用新闻)
         """
         ak = _get_akshare()
         if ak is None:
@@ -196,31 +195,19 @@ class SentimentProvider(BaseDataProvider):
             except Exception as e:
                 logger.debug(f"[{self.name}] Failed to fetch news from caixin: {e}")
 
-            # Method 2: news_cctv (央视新闻)
+            # Method 2: alternative_news_cctv (央视新闻; akshare  renamed
+            # news_cctv -> alternative_news_cctv)
             try:
-                df_cctv = ak.news_cctv()
+                df_cctv = ak.alternative_news_cctv()
                 if df_cctv is not None and not df_cctv.empty:
                     df_cctv["source"] = "cctv"
-                    df_cctv = df_cctv.rename(columns={"date": "date"})
                     logger.info(f"[{self.name}] Fetched {len(df_cctv)} news from cctv")
                     return df_cctv[["date", "title", "content", "source"]].head(100)
             except Exception as e:
                 logger.debug(f"[{self.name}] Failed to fetch news from cctv: {e}")
 
-            # Method 3: news_economic_baidu (百度财经日历 - 虽然不是新闻但有事件)
-            try:
-                df_baidu = ak.news_economic_baidu()
-                if df_baidu is not None and not df_baidu.empty:
-                    df_baidu = df_baidu.rename(columns={"事件": "title"})
-                    df_baidu["content"] = df_baidu["title"]
-                    df_baidu["source"] = "baidu_calendar"
-                    df_baidu = df_baidu.rename(columns={"日期": "date"})
-                    logger.info(
-                        f"[{self.name}] Fetched {len(df_baidu)} events from baidu"
-                    )
-                    return df_baidu[["date", "title", "content", "source"]].head(100)
-            except Exception as e:
-                logger.debug(f"[{self.name}] Failed to fetch from baidu: {e}")
+            # (news_economic_baidu was removed from akshare with no
+            # replacement; the former Method 3 fallback is gone.)
 
             logger.warning(f"[{self.name}] No news data available for {stock_code}")
             return pd.DataFrame()

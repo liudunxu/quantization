@@ -95,10 +95,20 @@ def main():
         sys.exit(1)
     src, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
     try:
-        rows = json.loads(src.read_text(encoding="utf-8"))
+        text = src.read_text(encoding="utf-8")
+        try:
+            rows = json.loads(text)
+        except json.JSONDecodeError:
+            # Tolerate stray library prints around the JSON array
+            start, end = text.find("["), text.rfind("]")
+            if start == -1 or end <= start:
+                raise
+            rows = json.loads(text[start:end + 1])
+            print("warning: extracted JSON from noisy output", file=sys.stderr)
         if isinstance(rows, dict):
             rows = rows.get("results", [])
-    except Exception:
+    except Exception as e:
+        print(f"warning: could not read signals ({e})", file=sys.stderr)
         rows = []
     rows = [r for r in rows if isinstance(r, dict) and "error" not in r]
 

@@ -241,13 +241,31 @@ def main():
     info(f"  Scanning {len(codes)} stocks...")
     info("=" * 60)
 
-    results = scan_stocks(
-        codes=codes,
-        fast_mode=not args.slow,
-        min_confidence=args.min_confidence,
-        direction=args.direction,
-        slow=args.slow,
-    )
+    # JSON mode: library prints (e.g. baostock "login success!") must not
+    # pollute stdout, or the redirected JSON file becomes unparseable.
+    if args.output == "json":
+        import contextlib
+        import io as _io
+
+        stray = _io.StringIO()
+        with contextlib.redirect_stdout(stray):
+            results = scan_stocks(
+                codes=codes,
+                fast_mode=not args.slow,
+                min_confidence=args.min_confidence,
+                direction=args.direction,
+                slow=args.slow,
+            )
+        if stray.getvalue():
+            print(stray.getvalue(), file=sys.stderr, end="")
+    else:
+        results = scan_stocks(
+            codes=codes,
+            fast_mode=not args.slow,
+            min_confidence=args.min_confidence,
+            direction=args.direction,
+            slow=args.slow,
+        )
 
     results = results[:args.top]
 

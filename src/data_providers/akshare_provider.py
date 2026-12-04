@@ -88,7 +88,8 @@ class AKShareProvider(BaseDataProvider):
             try:
                 if exchange == "hk":
                     # HK stock (qfq: consistent with A-share adjustment)
-                    df = akshare_lib.stock_hk_hist(
+                    # akshare >= 1.20.x: stock_hk_hist -> stock_hk_hist_em
+                    df = akshare_lib.stock_hk_hist_em(
                         symbol=symbol,
                         period="daily",
                         start_date=start_date,
@@ -96,8 +97,8 @@ class AKShareProvider(BaseDataProvider):
                         adjust="qfq",
                     )
                 else:
-                    # A-share
-                    df = akshare_lib.stock_zh_a_hist(
+                    # A-share (stock_zh_a_hist -> stock_zh_a_hist_em)
+                    df = akshare_lib.stock_zh_a_hist_em(
                         symbol=symbol,
                         period="daily",
                         start_date=start_date,
@@ -198,7 +199,8 @@ class AKShareProvider(BaseDataProvider):
 
         for attempt in range(retry_count):
             try:
-                df = akshare_lib.stock_zh_index_daily(
+                # akshare >= 1.20.44 renamed stock_zh_index_daily
+                df = akshare_lib.index_zh_daily_sina(
                     symbol=f"sh{index_code}"
                     if index_code.startswith("000") or index_code.startswith("688")
                     else f"sz{index_code}"
