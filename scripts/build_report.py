@@ -42,8 +42,8 @@ TEMPLATE = """<!DOCTYPE html>
 <body>
 <div class="container">
   <h1>📈 每日股票信号</h1>
-  <div class="sub">生成时间：{generated}（北京时间）· 预测目标日：{target} ·
-    置信度为加权占比校准值，仅供研究参考，不构成投资建议</div>
+  <div class="sub">生成时间：{generated}（北京时间）· 预测窗口终点：{target} ·
+    基于各股最新收盘预测未来数个交易日累计方向（非当日）· 置信度为加权占比校准值，仅供研究参考，不构成投资建议</div>
   <div class="card">
     {table}
   </div>
@@ -121,7 +121,7 @@ def build(rows, generated, target):
             "<table><thead><tr>"
             "<th data-i='0'>代码</th><th data-i='1'>名称</th>"
             "<th data-i='2'>方向</th><th data-i='3'>置信度</th>"
-            "<th data-i='4'>现价</th><th data-i='5'>目标日</th>"
+            "<th data-i='4'>现价</th><th data-i='5'>预测至</th>"
             "<th>主要因素</th>"
             "</tr></thead><tbody>" + "".join(body) + "</tbody></table>"
         )
