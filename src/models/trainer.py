@@ -422,13 +422,13 @@ class StockTradingModel:
 
         feature_df = feature_df.select_dtypes(exclude=["object", "string"])
 
-        # Apply feature selection if trained
+        # Apply feature selection if trained. Reindex to the EXACT training
+        # columns (missing features become NaN -> median-filled) so prediction
+        # always matches the model's feature set, even across markets pooled
+        # together (e.g. a US stock lacking A-share money-flow columns).
         if use_selection and self.selected_features is not None:
-            available_features = [
-                f for f in self.selected_features if f in feature_df.columns
-            ]
-            if len(available_features) > 0:
-                feature_df = feature_df[available_features]
+            if len(self.selected_features) > 0:
+                feature_df = feature_df.reindex(columns=self.selected_features)
 
         if fit_medians:
             self._fill_medians = feature_df.median()
@@ -595,72 +595,9 @@ class StockTradingModel:
                 eval_labels_converted = eval_labels_valid
 
         # Train ensemble of models with hyperparameter diversity
-        self.models = []
-        n_samples = len(train_data)
-
-        # Define diverse hyperparameter configurations for ensemble
-        hyperparam_configs = [
-            {"depth": self.depth, "learning_rate": self.learning_rate, "l2_leaf_reg": self.l2_leaf_reg},
-            {"depth": max(3, self.depth - 1), "learning_rate": self.learning_rate * 1.2, "l2_leaf_reg": self.l2_leaf_reg * 0.8},
-            {"depth": min(8, self.depth + 1), "learning_rate": self.learning_rate * 0.8, "l2_leaf_reg": self.l2_leaf_reg * 1.2},
-            {"depth": self.depth, "learning_rate": self.learning_rate * 0.7, "l2_leaf_reg": self.l2_leaf_reg * 1.5},
-            {"depth": max(3, self.depth - 1), "learning_rate": self.learning_rate * 1.3, "l2_leaf_reg": self.l2_leaf_reg * 0.6},
-        ]
-
-        for i in range(self.n_estimators):
-            # Use different random seed for each model
-            model_seed = self.random_seed + i * 111  # Spread out seeds
-
-            # Get hyperparameter configuration for this model
-            config_idx = i % len(hyperparam_configs)
-            hp_config = hyperparam_configs[config_idx]
-
-            # Bootstrap sampling for diversity (sample with replacement)
-            np.random.seed(model_seed)
-            bootstrap_idx = np.random.choice(n_samples, size=n_samples, replace=True)
-            bootstrap_data = train_data.iloc[bootstrap_idx]
-            bootstrap_labels = train_labels.iloc[bootstrap_idx]
-
-            # Ensure bootstrap sample has all 3 classes
-            bootstrap_unique = bootstrap_labels.unique()
-            if len(bootstrap_unique) < 3:
-                # Add one sample for each missing class from original data
-                for missing_class in [0, 1, 2]:
-                    if missing_class not in bootstrap_unique:
-                        # Find a sample with this class in original data
-                        class_idx = train_labels[train_labels == missing_class].index[0]
-                        sample_idx = train_data.index.get_loc(class_idx)
-                        # Add it to bootstrap data
-                        bootstrap_data = pd.concat(
-                            [bootstrap_data, train_data.iloc[[sample_idx]]]
-                        )
-                        bootstrap_labels = pd.concat(
-                            [bootstrap_labels, pd.Series([missing_class])]
-                        )
-
-            model = CatBoostClassifier(
-                iterations=self.iterations,
-                depth=hp_config["depth"],
-                learning_rate=hp_config["learning_rate"],
-                l2_leaf_reg=hp_config["l2_leaf_reg"],
-                random_seed=model_seed,
-                verbose=False,
-                loss_function="MultiClass",
-                class_weights=class_weights,
-            )
-
-            if eval_data is not None:
-                model.fit(
-                    bootstrap_data,
-                    bootstrap_labels,
-                    eval_set=(eval_data, eval_labels_converted),
-                    early_stopping_rounds=50,
-                    verbose=False,
-                )
-            else:
-                model.fit(bootstrap_data, bootstrap_labels, verbose=False)
-
-            self.models.append(model)
+        self._fit_ensemble(
+            train_data, train_labels, class_weights, eval_data, eval_labels_converted
+        )
 
         # Use first model as primary for backwards compatibility
         self.model = self.models[0]
@@ -677,6 +614,114 @@ class StockTradingModel:
                 "buy": int((train_labels == 2).sum()),
                 "hold": int((train_labels == 1).sum()),
                 "sell": int((train_labels == 0).sum()),
+            },
+        }
+
+    def _fit_ensemble(
+        self,
+        train_data: pd.DataFrame,
+        train_labels: pd.Series,
+        class_weights: Dict,
+        eval_data: Optional[pd.DataFrame] = None,
+        eval_labels: Optional[pd.Series] = None,
+    ) -> None:
+        """Fit the diverse CatBoost ensemble (shared by train / train_pooled)."""
+        self.models = []
+        n_samples = len(train_data)
+        hyperparam_configs = [
+            {"depth": self.depth, "learning_rate": self.learning_rate, "l2_leaf_reg": self.l2_leaf_reg},
+            {"depth": max(3, self.depth - 1), "learning_rate": self.learning_rate * 1.2, "l2_leaf_reg": self.l2_leaf_reg * 0.8},
+            {"depth": min(8, self.depth + 1), "learning_rate": self.learning_rate * 0.8, "l2_leaf_reg": self.l2_leaf_reg * 1.2},
+            {"depth": self.depth, "learning_rate": self.learning_rate * 0.7, "l2_leaf_reg": self.l2_leaf_reg * 1.5},
+            {"depth": max(3, self.depth - 1), "learning_rate": self.learning_rate * 1.3, "l2_leaf_reg": self.l2_leaf_reg * 0.6},
+        ]
+        for i in range(self.n_estimators):
+            model_seed = self.random_seed + i * 111
+            hp = hyperparam_configs[i % len(hyperparam_configs)]
+            np.random.seed(model_seed)
+            idx = np.random.choice(n_samples, size=n_samples, replace=True)
+            bx = train_data.iloc[idx]
+            by = train_labels.iloc[idx]
+            if by.nunique() < 3:
+                for mc in [0, 1, 2]:
+                    if mc not in by.unique():
+                        ci = train_labels[train_labels == mc].index[0]
+                        si = train_data.index.get_loc(ci)
+                        bx = pd.concat([bx, train_data.iloc[[si]]])
+                        by = pd.concat([by, pd.Series([mc])])
+            model = CatBoostClassifier(
+                iterations=self.iterations, depth=hp["depth"],
+                learning_rate=hp["learning_rate"], l2_leaf_reg=hp["l2_leaf_reg"],
+                random_seed=model_seed, verbose=False,
+                loss_function="MultiClass", class_weights=class_weights,
+            )
+            if eval_data is not None:
+                model.fit(bx, by, eval_set=(eval_data, eval_labels),
+                          early_stopping_rounds=50, verbose=False)
+            else:
+                model.fit(bx, by, verbose=False)
+            self.models.append(model)
+
+    def train_pooled(
+        self,
+        dfs: Dict[str, pd.DataFrame],
+        forward_days: int = 5,
+        threshold: float = 0.01,
+        use_composite_labels: bool = True,
+        trend_weight: float = 0.15,
+        momentum_weight: float = 0.15,
+        market_weight: float = 0.10,
+    ) -> Dict[str, Any]:
+        """Train ONE model on pooled rows from many stocks.
+
+        Labels are computed PER STOCK (so close.shift(-forward_days) never
+        crosses a stock boundary), then features+labels are concatenated.
+        Gives ~N× more training data than per-stock models -> less overfitting
+        and directly comparable scores for cross-sectional ranking.
+        """
+        drop = ["date", "stock_code", "sector", "industry",
+                "close", "open", "high", "low", "volume"]
+        Xs, ys = [], []
+        for code, df in dfs.items():
+            if df.empty or len(df) < 60:
+                continue
+            labels = create_labels(
+                df, forward_days, threshold, use_composite_labels,
+                trend_weight, momentum_weight, market_weight,
+            )
+            X = df.drop(columns=[c for c in drop if c in df.columns], errors="ignore")
+            X = X.select_dtypes(exclude=["object", "string"])
+            valid = ~labels.isna()
+            Xs.append(X[valid].reset_index(drop=True))
+            ys.append((labels[valid] + 1).astype(int).reset_index(drop=True))
+        if not Xs:
+            raise ValueError("Insufficient data for pooled training")
+
+        X = pd.concat(Xs, ignore_index=True)
+        y = pd.concat(ys, ignore_index=True)
+
+        self.selected_features = self._select_features(X, y)
+        avail = [f for f in self.selected_features if f in X.columns]
+        X = X[avail]
+        self._fill_medians = X.median()
+        X = X.fillna(self._fill_medians).fillna(0)
+        self.feature_names = list(X.columns)
+
+        class_counts = y.value_counts()
+        total, n_classes = len(y), len(class_counts)
+        class_weights = {
+            cls: min(float(np.sqrt(total / (n_classes * class_counts[cls]))), 5.0)
+            for cls in range(n_classes) if cls in class_counts.index
+        }
+        self._fit_ensemble(X, y, class_weights)
+        self.model = self.models[0]
+        return {
+            "train_samples": len(X),
+            "feature_count": len(self.feature_names),
+            "label_distribution": {
+                "buy": int((y == 2).sum()),
+                "hold": int((y == 1).sum()),
+                "sell": int((y == 0).sum()),
             },
         }
 
