@@ -1241,6 +1241,8 @@ def _run_backtest_comparison(
         t_plus_one=(market_key == "a_share"),
         sell_tax=config.get("backtest.sell_tax_a_share", 0.0005)
         if market_key == "a_share" else 0.0,
+        risk_per_trade=config.get("backtest.risk_per_trade", 0.01),
+        atr_multiplier=config.get("backtest.atr_multiplier", 1.2),
     )
     results_df = engine.compare_strategies(
         backtest_df, strategies, full_history_df=features_df,

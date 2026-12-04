@@ -8,6 +8,9 @@ import pandas as pd
 
 from ..utils.config import get_config
 
+# In a bear regime, buys require at least this confidence (sweepable)
+BEAR_BUY_CONFIDENCE = 0.7
+
 
 @dataclass
 class Trade:
@@ -135,7 +138,7 @@ def _apply_regime_filter(
         if confidence < min_confidence:
             continue
         if bear[i] and require_bull:
-            if pred == -1 or (pred == 1 and confidence >= 0.7):
+            if pred == -1 or (pred == 1 and confidence >= BEAR_BUY_CONFIDENCE):
                 signals.iloc[i] = pred
         else:
             signals.iloc[i] = pred
@@ -201,7 +204,7 @@ class MLStrategy(Strategy):
                 continue
             if bear[i] and self.require_bull_market_for_buy:
                 # In bear market, allow sells and high-confidence buys only
-                if pred == -1 or (pred == 1 and confidence >= 0.7):
+                if pred == -1 or (pred == 1 and confidence >= BEAR_BUY_CONFIDENCE):
                     signals.iloc[i] = pred
             else:
                 signals.iloc[i] = pred
@@ -280,7 +283,7 @@ class HybridStrategy(Strategy):
                 # Agree -> ML signal; disagree -> simple (more conservative)
                 final_signal = ml_signal if ml_signal == simple_signal else simple_signal
                 if bear[i] and self.require_bull_market_for_buy:
-                    if final_signal == 1 and confidence < 0.7:
+                    if final_signal == 1 and confidence < BEAR_BUY_CONFIDENCE:
                         final_signal = 0
             else:
                 final_signal = simple_signal
@@ -390,7 +393,7 @@ class RollingMLStrategy(Strategy):
                         if confidence < self.confidence_threshold:
                             continue
                         if bear[row] and self.require_bull_market_for_buy:
-                            if pred == -1 or (pred == 1 and confidence >= 0.7):
+                            if pred == -1 or (pred == 1 and confidence >= BEAR_BUY_CONFIDENCE):
                                 signals.iloc[row] = pred
                         else:
                             signals.iloc[row] = pred
@@ -521,7 +524,7 @@ class RollingHybridStrategy(Strategy):
                 if ml_confidence >= self.ml_confidence_threshold:
                     final_signal = ml_pred if ml_pred == simple_signal else simple_signal
                     if bear[row] and self.require_bull_market_for_buy:
-                        if final_signal == 1 and ml_confidence < 0.7:
+                        if final_signal == 1 and ml_confidence < BEAR_BUY_CONFIDENCE:
                             final_signal = 0
                 else:
                     final_signal = simple_signal
@@ -549,6 +552,8 @@ class BacktestEngine:
         max_drawdown_threshold: float = 0.20,  # Max 20% drawdown before stopping
         t_plus_one: bool = False,  # True for A-shares: no same-day sell of new buys
         sell_tax: float = 0.0,  # Tax on sell proceeds (A-share stamp duty 0.0005)
+        risk_per_trade: float = 0.01,  # Fraction of account risked per trade
+        atr_multiplier: float = 1.2,  # Stop distance in ATR units
     ):
         """Initialize BacktestEngine."""
         self.initial_cash = initial_cash
@@ -562,6 +567,8 @@ class BacktestEngine:
         self.max_drawdown_threshold = max_drawdown_threshold  # Risk control
         self.t_plus_one = t_plus_one
         self.sell_tax = sell_tax
+        self.risk_per_trade = risk_per_trade
+        self.atr_multiplier = atr_multiplier
 
     def _calculate_position_size(
         self,
@@ -611,9 +618,10 @@ class BacktestEngine:
         if atr is None or atr <= 0:
             atr = current_price * 0.02
 
-        # Risk parameters (optimized for smaller positions and more trades)
-        risk_per_trade_pct = 0.01  # Risk 1% of capital per trade
-        atr_multiplier = 1.2  # Stop loss at 1.2 * ATR
+        # Risk parameters (configurable via config backtest.risk_per_trade /
+        # backtest.atr_multiplier; defaults 1% of account, stop at 1.2*ATR)
+        risk_per_trade_pct = self.risk_per_trade
+        atr_multiplier = self.atr_multiplier
 
         # Calculate dollar risk amount from actual account value
         account_value = cash + shares * current_price

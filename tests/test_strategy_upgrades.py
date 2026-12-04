@@ -191,6 +191,16 @@ class TestStampDuty(unittest.TestCase):
                         no_tax.equity_curve.iloc[-1])
 
 
+class TestRiskBudget(unittest.TestCase):
+    def test_higher_risk_budget_gives_larger_position(self):
+        df = make_df()
+        kw = dict(initial_cash=100000, lot_size=100, max_lots_per_trade=100)
+        r1 = BacktestEngine(risk_per_trade=0.01, **kw).run(df, FixedSignals(buys=[2]))
+        r3 = BacktestEngine(risk_per_trade=0.03, **kw).run(df, FixedSignals(buys=[2]))
+        self.assertGreater(r3.trades[0].quantity, r1.trades[0].quantity)
+        self.assertEqual(r3.trades[0].quantity % 100, 0)
+
+
 class TestCurrencyAndCash(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
