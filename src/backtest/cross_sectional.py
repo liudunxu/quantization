@@ -84,6 +84,9 @@ def cross_sectional_backtest(
     top_n: int = 5,
     rebalance: int = 5,
     min_score: float = 0.0,
+    rank_buffer: int = 0,
+    bear_cash: bool = False,
+    bear_threshold: float = -0.02,
     initial_cash: float = 100000,
     commission: float = 0.001,
     slippage: float = 0.001,
@@ -165,7 +168,8 @@ def cross_sectional_backtest(
                 p = op * (1 + slippage)
                 if p <= 0:
                     continue
-                want_sh = per_name / p
+                # Reserve commission so cost + comm fits the allocation
+                want_sh = per_name / (p * (1 + commission))
                 cur_sh = holdings.get(c, 0.0)
                 delta = want_sh - cur_sh
                 if delta > 0:
@@ -200,7 +204,24 @@ def cross_sectional_backtest(
                 if d in s.index and not pd.isna(s.loc[d]):
                     scores[c] = float(s.loc[d])
             ranked = sorted(scores, key=scores.get, reverse=True)
-            pending_target = [c for c in ranked if scores[c] > min_score][:top_n]
+            eligible = [c for c in ranked if scores[c] > min_score]
+
+            go_cash = False
+            if bear_cash and scores:
+                median_score = float(np.median(list(scores.values())))
+                go_cash = median_score < bear_threshold
+
+            if go_cash:
+                pending_target = []
+            else:
+                # Rank hysteresis: keep current holdings still inside
+                # top_n + rank_buffer to avoid churning on noisy ranks.
+                rank_of = {c: k for k, c in enumerate(ranked)}
+                keep = [c for c in holdings
+                        if c in rank_of and rank_of[c] < top_n + rank_buffer
+                        and scores.get(c, -1) > min_score][:top_n]
+                fill = [c for c in eligible if c not in keep]
+                pending_target = (keep + fill)[:top_n]
 
     eq_series = pd.Series(equity, index=dates)
     rets = eq_series.pct_change().dropna()

@@ -64,8 +64,15 @@ def main():
         else:
             groups["美股"][c] = df
 
-    combos = [(3, 5), (5, 5), (8, 5), (5, 10), (10, 10)] if args.sweep \
-        else [(args.top_n, args.rebalance)]
+    # (top_n, rebalance, rank_buffer, bear_cash)
+    combos = [
+        (5, 5, 0, False),    # baseline
+        (5, 5, 5, False),    # + rank buffer (cut turnover)
+        (5, 5, 5, True),     # + bear-market cash overlay
+        (5, 10, 5, True),    # slower rebalance
+        (3, 5, 3, True),     # concentrated
+        (8, 10, 5, True),    # diversified, slow
+    ] if args.sweep else [(args.top_n, args.rebalance, 0, False)]
 
     for gname, gdfs in groups.items():
         if len(gdfs) < 3:
@@ -79,16 +86,20 @@ def main():
         print(f"  test: {test_start.date()} -> {all_dates[-1].date()}")
         models = train_universe_models(gdfs, test_start, forward_days=5, threshold=0.01)
         print(f"  trained {len(models)} models")
-        print(f"  {'topN/reb':<10}{'return':>9}{'annual':>9}{'sharpe':>8}{'maxDD':>8}"
+        print(f"  {'cfg':<16}{'return':>9}{'sharpe':>8}{'maxDD':>8}"
               f"{'turnover':>10}{'vs B&H':>9}")
         bench = 0.0
-        for n, r in combos:
+        for n, r, buf, bear in combos:
             if len(models) < n:
                 continue
-            res = cross_sectional_backtest(gdfs, models, test_start, top_n=n, rebalance=r)
+            res = cross_sectional_backtest(
+                gdfs, models, test_start, top_n=n, rebalance=r,
+                rank_buffer=buf, bear_cash=bear,
+            )
             bench = res.benchmark_return
-            print(f"  {n}/{r:<8}{res.total_return:>+8.2%}{res.annual_return:>+8.2%}"
-                  f"{res.sharpe:>8.2f}{res.max_drawdown:>7.1%}{res.turnover:>9.1%}"
+            tag = f"{n}/{r} b{buf}{' cash' if bear else ''}"
+            print(f"  {tag:<16}{res.total_return:>+8.2%}{res.sharpe:>8.2f}"
+                  f"{res.max_drawdown:>7.1%}{res.turnover:>9.1%}"
                   f"{res.total_return - res.benchmark_return:>+8.2%}")
         print(f"  equal-weight buy & hold: {bench:+.2%}")
 

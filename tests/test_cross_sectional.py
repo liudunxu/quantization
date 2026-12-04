@@ -67,6 +67,25 @@ class TestCrossSectional(unittest.TestCase):
         # All scores below 0 -> stay in cash, ~0 return
         self.assertAlmostEqual(res.total_return, 0.0, places=6)
 
+    def test_bear_overlay_goes_to_cash(self):
+        dates, dfs = self._universe()
+        # Scores positive (eligible) but below the bear threshold -> cash
+        models = {"A.SZ": ConstModel(0.1), "B.SZ": ConstModel(0.1)}
+        res = cross_sectional_backtest(dfs, models, dates[10], top_n=1,
+                                       rebalance=5, bear_cash=True,
+                                       bear_threshold=0.5)
+        self.assertAlmostEqual(res.total_return, 0.0, places=6)
+        self.assertTrue(all(h["holdings"] == [] for h in res.holdings_history))
+
+    def test_rank_buffer_keeps_holdings(self):
+        dates, dfs = self._universe()
+        models = {"A.SZ": ConstModel(0.9), "B.SZ": ConstModel(0.8)}
+        res = cross_sectional_backtest(dfs, models, dates[10], top_n=1,
+                                       rebalance=5, rank_buffer=1)
+        # A always rank 0 -> held; never more than top_n names
+        self.assertTrue(all(len(h["holdings"]) <= 1 for h in res.holdings_history))
+        self.assertGreater(res.total_return, 0.0)  # A rises 10->12
+
 
 if __name__ == "__main__":
     unittest.main()
