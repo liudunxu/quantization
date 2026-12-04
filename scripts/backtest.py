@@ -328,6 +328,7 @@ def main():
         if market_key == "a_share" else 0.0,
         risk_per_trade=config.get("backtest.risk_per_trade", 0.01),
         atr_multiplier=config.get("backtest.atr_multiplier", 1.2),
+        signal_cooldown=config.get("backtest.signal_cooldown", 0),
         stop_loss=0.05,  # 5% stop loss
         take_profit=0.15,  # 15% take profit
     )

@@ -1243,6 +1243,7 @@ def _run_backtest_comparison(
         if market_key == "a_share" else 0.0,
         risk_per_trade=config.get("backtest.risk_per_trade", 0.01),
         atr_multiplier=config.get("backtest.atr_multiplier", 1.2),
+        signal_cooldown=config.get("backtest.signal_cooldown", 0),
     )
     results_df = engine.compare_strategies(
         backtest_df, strategies, full_history_df=features_df,

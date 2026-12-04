@@ -82,6 +82,7 @@ backtest:
   sell_tax_a_share: 0.0005  # A股卖出印花税 0.05%（2023-08 起）
   risk_per_trade: 0.01       # 每笔风险占账户比例（ATR 止损距离）
   atr_multiplier: 1.2        # 止损距离 = ATR × 该倍数
+  signal_cooldown: 0         # 交易后 N 天内忽略反向信号（0=关闭；实测10天平均略优）
   max_drawdown_threshold: 0.20  # 20% max drawdown - force sell and stop trading
 
 # Cache configuration

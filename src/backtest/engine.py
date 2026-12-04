@@ -554,6 +554,7 @@ class BacktestEngine:
         sell_tax: float = 0.0,  # Tax on sell proceeds (A-share stamp duty 0.0005)
         risk_per_trade: float = 0.01,  # Fraction of account risked per trade
         atr_multiplier: float = 1.2,  # Stop distance in ATR units
+        signal_cooldown: int = 0,  # Suppress opposite signals N days after a trade
     ):
         """Initialize BacktestEngine."""
         self.initial_cash = initial_cash
@@ -569,6 +570,7 @@ class BacktestEngine:
         self.sell_tax = sell_tax
         self.risk_per_trade = risk_per_trade
         self.atr_multiplier = atr_multiplier
+        self.signal_cooldown = signal_cooldown
 
     def _calculate_position_size(
         self,
@@ -786,15 +788,19 @@ class BacktestEngine:
         locked_today = 0  # Shares bought today (T+1: not sellable same day)
         winning_sells = 0
         total_sells = 0
+        last_trade_i = -10**9
+        last_trade_action = 0
 
         buy_hold_shares = self.initial_cash / prices[0]
         buy_hold_equity = [buy_hold_shares * p for p in prices]
 
         def do_sell(qty: int, base_price: float, i: int) -> None:
             nonlocal cash, shares, avg_cost, winning_sells, total_sells
+            nonlocal last_trade_i, last_trade_action
             qty = min(qty, shares - locked_today)
             if qty <= 0:
                 return
+            last_trade_i, last_trade_action = i, -1
             exec_price = base_price * (1 - self.slippage)
             proceeds = qty * exec_price
             comm = proceeds * self.commission
@@ -810,8 +816,10 @@ class BacktestEngine:
 
         def do_buy(qty: int, base_price: float, i: int) -> None:
             nonlocal cash, shares, avg_cost, locked_today
+            nonlocal last_trade_i, last_trade_action
             if qty <= 0:
                 return
+            last_trade_i, last_trade_action = i, 1
             exec_price = base_price * (1 + self.slippage)
             cost = qty * exec_price
             comm = cost * self.commission
@@ -839,6 +847,14 @@ class BacktestEngine:
             # 2) Execute yesterday's signal at today's open
             if not trading_halted:
                 sig = signals.iloc[i - 1]
+                # Cooldown: ignore opposite signals shortly after a trade
+                if (
+                    self.signal_cooldown > 0
+                    and sig != 0
+                    and sig != last_trade_action
+                    and (i - last_trade_i) < self.signal_cooldown
+                ):
+                    sig = 0
                 prev_atr = atr_values[i - 1] if i - 1 < len(atr_values) else open_price * 0.02
                 if sig == 1:
                     target = self._calculate_position_size(

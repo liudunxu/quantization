@@ -201,6 +201,19 @@ class TestRiskBudget(unittest.TestCase):
         self.assertEqual(r3.trades[0].quantity % 100, 0)
 
 
+class TestSignalCooldown(unittest.TestCase):
+    def test_cooldown_suppresses_quick_reversal(self):
+        df = make_df()
+        # Buy signal day 2, sell signal day 4 (executes day 5, 2 days after buy)
+        sig = FixedSignals(buys=[2], sells=[4])
+        free = BacktestEngine(initial_cash=100000, lot_size=100).run(df, sig)
+        cool = BacktestEngine(initial_cash=100000, lot_size=100,
+                              signal_cooldown=10).run(df, sig)
+        self.assertEqual(len(free.trades), 2)   # buy + sell
+        self.assertEqual(len(cool.trades), 1)   # sell suppressed
+        self.assertEqual(cool.trades[0].action, "buy")
+
+
 class TestCurrencyAndCash(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
