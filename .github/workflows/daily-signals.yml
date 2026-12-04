@@ -1,10 +1,12 @@
 name: Daily Signals
 
-# 每个交易日北京时间 06:30（UTC 22:30，美股已收盘、A股未开盘）自动扫描
-# watchlist，训练模型并把信号发布到 GitHub Pages。公开仓库 Actions 免费。
+# 每个 A股交易日北京时间 06:30 自动扫描 watchlist、训练模型并把信号发布到
+# GitHub Pages。北京周一~周五 06:30 = UTC 周日~周四 22:30（cron 0-4）。
+# 此时美股已收盘、A股未开盘。公开仓库 Actions 免费。
+# 注意：GitHub 定时任务可能有几分钟延迟（高峰期更久）。
 on:
   schedule:
-    - cron: "30 22 * * 1-5"
+    - cron: "30 22 * * 0-4"
   workflow_dispatch:
 
 permissions:
