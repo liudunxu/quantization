@@ -9,7 +9,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from scripts.market_regime import basket_regime
+from scripts.market_regime import basket_regime, exposure_from_gap
 
 
 def _df(dates, start, end):
@@ -39,6 +39,28 @@ class TestBasketRegime(unittest.TestCase):
         reg = basket_regime(dfs)
         self.assertEqual(reg["contributing"], 2)
         self.assertAlmostEqual(reg["basket"], (3.0 + 0.5) / 2, places=6)
+
+    def test_trailing_partial_session_is_cut(self):
+        # Only A has a bar on the last date (a provider lagging one session):
+        # that row must not be averaged with B/C's ffilled closes.
+        dates = pd.bdate_range("2024-01-01", periods=300)
+        dfs = {"A": _df(dates, 10, 30), "B": _df(dates[:-1], 10, 20),
+               "C": _df(dates[:-1], 10, 20)}
+        reg = basket_regime(dfs)
+        # last kept date is dates[-2]: A=(10+20*298/299)/10, B=C=20/10 on base 10
+        a_norm = (10 + 20 * 298 / 299) / 10
+        self.assertAlmostEqual(reg["basket"], (a_norm + 2.0 + 2.0) / 3, places=6)
+
+
+class TestExposureFromGap(unittest.TestCase):
+    def test_ramp_in_quarter_steps(self):
+        self.assertEqual(exposure_from_gap(0.03), 1.0)
+        self.assertEqual(exposure_from_gap(0.05), 1.0)  # clamped
+        self.assertEqual(exposure_from_gap(0.015), 0.75)
+        self.assertEqual(exposure_from_gap(0.0), 0.5)
+        self.assertEqual(exposure_from_gap(-0.015), 0.25)
+        self.assertEqual(exposure_from_gap(-0.03), 0.0)
+        self.assertEqual(exposure_from_gap(-0.0392), 0.0)  # today, A-share basket
 
 
 if __name__ == "__main__":

@@ -5,7 +5,8 @@ The validated edge (equal-weight basket held passively, de-risked when the
 basket trend is down: Sharpe 1.05->1.40, drawdown -45%->-18%, A-shares 701d).
 
 Primary signal: basket close vs MA50 (validated). MA100/200 shown as context.
-Suggested exposure: 100% above MA50, 0% below (the tested 0/100 rule).
+Suggested exposure: ramp on the MA50 gap, in 25% steps (+3% -> 100%, 0 -> 50%,
+-3% -> 0%) — beat the 0/100 rule on Sharpe, drawdown and turnover.
 
 Usage:
     python scripts/market_regime.py --max-stocks 60 --out market_regime.json
@@ -26,6 +27,16 @@ import pandas as pd  # noqa: E402
 from src.data_providers import fetch_stock_data  # noqa: E402
 
 
+def exposure_from_gap(gap50, band=0.03, step=0.25):
+    """Basket gap vs MA50 -> exposure in 25% steps: +3% -> 100%, 0 -> 50%, -3% -> 0%.
+
+    The 0/100 rule whipsaws on a basket sitting right at its MA50; the ramp
+    beat it on Sharpe, drawdown and turnover in both markets (docs §7).
+    """
+    x = min(max(0.5 + gap50 / (2 * band), 0.0), 1.0)
+    return round(x / step) * step
+
+
 def basket_regime(dfs):
     dates = sorted(set().union(*[set(pd.to_datetime(d["date"])) for d in dfs.values()]))
     dates = pd.DatetimeIndex(dates)
@@ -33,7 +44,13 @@ def basket_regime(dfs):
     for c, df in dfs.items():
         s = df.set_index(pd.to_datetime(df["date"]))["close"]
         close[c] = s[~s.index.duplicated(keep="last")]
-    close = close.reindex(dates).ffill()
+    raw = close.reindex(dates)
+    close = raw.ffill()
+    # A trailing date where most stocks have no bar (one provider lags a session)
+    # mixes stale closes with a few live ones — cut back to the last real session.
+    ok = raw.notna().sum(axis=1) * 2 >= len(dfs)
+    if ok.any():
+        close = close.loc[: ok[ok].index[-1]]
     # Normalize each stock at its OWN first valid close. Dividing by the
     # union's first row NaNs out every stock whose history starts later, and
     # mean(axis=1) then silently drops it — the "basket" would reflect only
@@ -61,10 +78,10 @@ def basket_regime(dfs):
         out[f"gap{L}"] = gap
         if above:
             above_count += 1
-    # primary regime: MA50 (validated); exposure 0/100
+    # primary regime: MA50 (validated)
     bull = out.get("ma50") == "above"
     out["regime"] = "bull" if bull else "bear"
-    out["suggested_exposure"] = 1.0 if bull else 0.0
+    out["suggested_exposure"] = exposure_from_gap(out["gap50"])
     out["trend_strength"] = above_count  # 0..3 MAs above
     return out
 
@@ -80,6 +97,8 @@ def compute_market_regime(codes=None, days=400, max_stocks=60):
         try:
             df = fetch_stock_data(c, days=days)
             if df is None or len(df) < 120:
+                print(f"  skip {c}: {0 if df is None else len(df)} rows (<120)",
+                      file=sys.stderr)
                 continue
             g = "A股" if c.endswith((".SH", ".SZ")) else "港股" if c.endswith(".HK") else "美股"
             groups[g][c] = df.reset_index(drop=True)
