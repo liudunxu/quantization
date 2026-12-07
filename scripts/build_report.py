@@ -37,6 +37,7 @@ TEMPLATE = """<!DOCTYPE html>
   .NEUTRAL {{ color:var(--muted); }}
   .factors {{ font-size:12px; color:var(--muted); max-width:340px; }}
   footer {{ color:var(--muted); font-size:12px; text-align:center; margin:20px 0; }}
+  footer a {{ color:var(--accent); }}
   .nav {{ display:flex; gap:8px; flex-wrap:wrap; margin:0 0 14px; }}
   .nav a {{ padding:8px 14px; border-radius:8px; border:1px solid var(--border);
             background:var(--card); color:var(--muted); text-decoration:none; font-size:13px; }}
@@ -71,7 +72,7 @@ TEMPLATE = """<!DOCTYPE html>
   <div class="card">
     {table}
   </div>
-  <footer>由 GitHub Actions 每日自动生成 · 点击表头排序 · 单股查询见上方「交互应用」</footer>
+  <footer>由 GitHub Actions 每日自动生成 · 点击表头排序 · 单股查询见上方「交互应用」 · <a href="api.json">JSON API</a></footer>
 </div>
 <script>
 (function() {{
@@ -242,7 +243,14 @@ def main():
     (out_dir / "index.html").write_text(
         build(rows, generated, target, regime), encoding="utf-8"
     )
-    print(f"Report written: {out_dir / 'index.html'} ({len(rows)} signals)")
+    # Machine-readable twin of the page. Pages sends Access-Control-Allow-Origin: *,
+    # so other apps (including browser JS) can GET this cross-origin.
+    (out_dir / "api.json").write_text(
+        json.dumps({"generated": generated, "target": target,
+                    "regime": regime, "results": rows}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    print(f"Report written: {out_dir / 'index.html'} ({len(rows)} signals) + api.json")
 
 
 if __name__ == "__main__":
