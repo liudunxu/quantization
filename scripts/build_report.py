@@ -18,7 +18,7 @@ TEMPLATE = """<!DOCTYPE html>
 <title>每日股票信号 - {date}</title>
 <style>
   :root {{ --bg:#0f1419; --card:#1a2129; --border:#2a3441; --text:#e6e9ed;
-           --muted:#8b98a5; --up:#f6465d; --down:#2ebd85; }}
+           --muted:#8b98a5; --up:#f6465d; --down:#2ebd85; --accent:#4a9eff; }}
   * {{ box-sizing:border-box; margin:0; padding:0; }}
   body {{ background:var(--bg); color:var(--text); padding:16px;
          font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; }}
@@ -37,6 +37,11 @@ TEMPLATE = """<!DOCTYPE html>
   .NEUTRAL {{ color:var(--muted); }}
   .factors {{ font-size:12px; color:var(--muted); max-width:340px; }}
   footer {{ color:var(--muted); font-size:12px; text-align:center; margin:20px 0; }}
+  .nav {{ display:flex; gap:8px; flex-wrap:wrap; margin:0 0 14px; }}
+  .nav a {{ padding:8px 14px; border-radius:8px; border:1px solid var(--border);
+            background:var(--card); color:var(--muted); text-decoration:none; font-size:13px; }}
+  .nav a:hover {{ color:var(--text); border-color:var(--accent); }}
+  .nav a.active {{ color:var(--text); border-color:var(--accent); }}
   /* regime banner cards (classes were referenced but never defined) */
   .grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; }}
   .kv {{ background:var(--bg); border-radius:8px; padding:10px 12px; }}
@@ -58,11 +63,15 @@ TEMPLATE = """<!DOCTYPE html>
   <h1>📈 每日股票信号</h1>
   <div class="sub" data-gen="{generated}">生成时间：{generated}（北京时间）· 预测窗口终点：{target} ·
     默认按<b>趋势MA50强度</b>排序（实测对单股方向比ML更准）· 基于最新收盘预测未来数日方向（非当日）· 仅供研究参考，不构成投资建议</div>
+  <nav class="nav">
+    <a class="active" href="./">每日信号</a>
+    <a href="https://quantization.onrender.com/">交互应用 · 单股预测 / 批量扫描</a>
+  </nav>
   {regime}
   <div class="card">
     {table}
   </div>
-  <footer>由 GitHub Actions 每日自动生成 · 点击表头排序 · 交互式查询见项目 README</footer>
+  <footer>由 GitHub Actions 每日自动生成 · 点击表头排序 · 单股查询见上方「交互应用」</footer>
 </div>
 <script>
 (function() {{
