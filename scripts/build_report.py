@@ -123,7 +123,8 @@ def regime_banner(regime):
     return (
         "<div class='card' style='margin-bottom:16px'>"
         "<div style='font-size:13px;color:var(--muted);margin-bottom:10px'>"
-        "市场状态 · 建议仓位（等权篮子趋势风控 — 实测最稳优势：Sharpe 1.05→1.40、回撤减半）</div>"
+        "市场状态 · 建议仓位（等权篮子趋势风控 — 实测最稳优势：A股 Sharpe 1.02→1.21、"
+        "回撤 −46%→−20%，2022–2026 回测）</div>"
         "<div class='grid'>" + "".join(cards) + "</div></div>"
     )
 
