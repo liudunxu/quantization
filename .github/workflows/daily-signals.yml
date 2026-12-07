@@ -1,12 +1,17 @@
 name: Daily Signals
 
-# 每个 A股交易日北京时间 06:30 自动扫描 watchlist、训练模型并把信号发布到
-# GitHub Pages。北京周一~周五 06:30 = UTC 周日~周四 22:30（cron 0-4）。
-# 此时美股已收盘、A股未开盘。公开仓库 Actions 免费。
-# 注意：GitHub 定时任务可能有几分钟延迟（高峰期更久）。
+# 每个 A股交易日自动扫描 watchlist、训练模型并把信号发布到 GitHub Pages。
+# 北京周一~周五 = UTC 周日~周四（cron dow 0-4）。此时美股已收盘、A股未开盘。
+#
+# GitHub 的 schedule 触发不可靠（曾连续数天静默丢失），所以用三层保障：
+#   1) 主 cron：北京 06:17（UTC 22:17，非整点高峰分钟）
+#   2) 备 cron：北京 07:47（UTC 23:47）——若主触发丢了，这次补上
+#   3) Render 应用内的看门狗（需 GITHUB_TOKEN）：发现当日报告缺失就 API 触发
+# check 任务保证幂等：当日报告已发布则跳过重活；手动触发总是执行。
 on:
   schedule:
-    - cron: "30 22 * * 0-4"
+    - cron: "17 22 * * 0-4"
+    - cron: "47 23 * * 0-4"
   workflow_dispatch:
 
 permissions:
@@ -19,7 +24,31 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.fresh.outputs.skip }}
+    steps:
+      - id: fresh
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "Manual dispatch: always run."
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          TODAY=$(TZ=Asia/Shanghai date +%F)
+          URL="https://liudunxu.github.io/quantization/?nocache=$(date +%s)"
+          if curl -sL -m 30 "$URL" | grep -q "生成时间：$TODAY"; then
+            echo "Today's report already published; skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Report missing/stale; will generate."
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
   scan:
+    needs: check
+    if: needs.check.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -43,7 +72,8 @@ jobs:
           path: site/
 
   deploy:
-    needs: scan
+    needs: [check, scan]
+    if: needs.check.outputs.skip != 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

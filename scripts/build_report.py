@@ -42,7 +42,7 @@ TEMPLATE = """<!DOCTYPE html>
 <body>
 <div class="container">
   <h1>📈 每日股票信号</h1>
-  <div class="sub">生成时间：{generated}（北京时间）· 预测窗口终点：{target} ·
+  <div class="sub" data-gen="{generated}">生成时间：{generated}（北京时间）· 预测窗口终点：{target} ·
     默认按<b>趋势MA50强度</b>排序（实测对单股方向比ML更准）· 基于最新收盘预测未来数日方向（非当日）· 仅供研究参考，不构成投资建议</div>
   {regime}
   <div class="card">
@@ -52,6 +52,16 @@ TEMPLATE = """<!DOCTYPE html>
 </div>
 <script>
 (function() {{
+  // Warn if this report is not from today (Beijing) — the cron may have been skipped.
+  const subEl = document.querySelector('.sub');
+  const genDate = ((subEl && subEl.dataset.gen) || '').slice(0, 10);
+  const todayBJ = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  if (genDate && genDate !== todayBJ) {{
+    const w = document.createElement('div');
+    w.style.cssText = 'background:#7f1d1d;color:#fecaca;padding:10px 14px;border-radius:8px;margin:0 0 12px;font-size:13px';
+    w.textContent = '⚠️ 本报告生成于 ' + genDate + '，非今日数据（定时任务可能未触发，信号已过期）。';
+    subEl.after(w);
+  }}
   const table = document.querySelector('table');
   if (!table) return;
   const ths = table.querySelectorAll('th[data-i]');

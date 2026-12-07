@@ -26,6 +26,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -731,6 +732,73 @@ def _regime_worker():
     return data
 
 
+# --- Daily-report watchdog -------------------------------------------------
+# GitHub's `schedule` trigger is unreliable (it silently skipped every run for
+# days). This app already runs 24/7, so it doubles as a backup: on weekday
+# mornings, if today's report is missing, dispatch the workflow via the API.
+# Inert unless GITHUB_TOKEN (fine-grained PAT, Actions:write) is set.
+_REPORT_URL = "https://liudunxu.github.io/quantization/"
+_DISPATCH_URL = (
+    "https://api.github.com/repos/liudunxu/quantization/"
+    "actions/workflows/daily-signals.yml/dispatches"
+)
+_CST = timezone(timedelta(hours=8))
+
+
+def _next_watchdog_run(now):
+    """Next weekday 06:40 Beijing time strictly after `now` (a CST datetime)."""
+    target = now.replace(hour=6, minute=40, second=0, microsecond=0)
+    if target <= now:
+        target += timedelta(days=1)
+    while target.weekday() >= 5:  # skip Sat/Sun
+        target += timedelta(days=1)
+    return target
+
+
+def _report_is_fresh(today):
+    import urllib.request
+
+    url = _REPORT_URL + "?nocache=" + str(int(time.time()))
+    html = urllib.request.urlopen(url, timeout=30).read().decode("utf-8", "ignore")
+    return ("生成时间：" + today) in html
+
+
+def _dispatch_daily_signals(token):
+    import urllib.request
+
+    req = urllib.request.Request(
+        _DISPATCH_URL,
+        data=json.dumps({"ref": "main"}).encode(),
+        headers={
+            "Authorization": "Bearer " + token,
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "daily-report-watchdog",
+        },
+        method="POST",
+    )
+    urllib.request.urlopen(req, timeout=30)
+
+
+def _report_watchdog():
+    token = os.environ.get("GITHUB_TOKEN")
+    if not token:
+        logger.info("[watchdog] GITHUB_TOKEN not set; daily-report backup disabled")
+        return
+    logger.info("[watchdog] daily-report backup armed (weekday 06:40 CST)")
+    while True:
+        target = _next_watchdog_run(datetime.now(_CST))
+        time.sleep(max(0.0, (target - datetime.now(_CST)).total_seconds()))
+        try:
+            today = datetime.now(_CST).strftime("%Y-%m-%d")
+            if _report_is_fresh(today):
+                logger.info("[watchdog] report already fresh; nothing to do")
+                continue
+            _dispatch_daily_signals(token)
+            logger.info("[watchdog] report stale -> dispatched daily-signals")
+        except Exception as e:
+            logger.warning(f"[watchdog] {e}")
+
+
 def start_server(host: str = "127.0.0.1", port: int = 8000):
     try:
         import uvicorn
@@ -987,6 +1055,8 @@ def start_server(host: str = "127.0.0.1", port: int = 8000):
 
     # pre-warm regime cache so the first page load doesn't wait for the basket compute
     _regime_cache["future"] = _executor.submit(_regime_worker)
+    # backup trigger for the daily report (GitHub cron is unreliable)
+    threading.Thread(target=_report_watchdog, daemon=True).start()
     uvicorn.run(app, host=host, port=port, log_level="info")
 
 
