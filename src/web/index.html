@@ -31,6 +31,7 @@
   .card {
     background: var(--card); border: 1px solid var(--border);
     border-radius: 12px; padding: 16px; margin-bottom: 16px;
+    overflow-x: auto;  /* wide tables scroll inside the card, not the page */
   }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   input[type=text], select, textarea {
@@ -82,6 +83,8 @@
   .dir-UP { color: var(--up); font-weight: 600; }
   .dir-DOWN { color: var(--down); font-weight: 600; }
   .dir-NEUTRAL { color: var(--neutral); }
+  /* single-line rows; the card scrolls sideways instead of squeezing names */
+  #batch-table th, #batch-table td { white-space: nowrap; }
   .status { color: var(--muted); font-size: 13px; margin-top: 10px; min-height: 18px; }
   .error { color: var(--up); }
   .hidden { display: none; }
@@ -89,6 +92,19 @@
   details input { width: 260px; margin-top: 6px; font-size: 13px; padding: 6px 10px; }
   .section-title { font-size: 13px; color: var(--muted); margin: 14px 0 6px; }
   footer { color: var(--muted); font-size: 12px; text-align: center; margin: 20px 0; }
+  #batch-table th:first-child, #batch-table td:first-child {
+    position: sticky; left: 0; background: var(--card);
+  }
+  @media (max-width: 600px) {
+    body { padding: 10px; }
+    .card { padding: 12px; }
+    header h1 { font-size: 19px; }
+    .tab { padding: 10px 14px; }
+    th, td { padding: 6px; font-size: 13px; }
+    th { font-size: 11px; }
+    /* 16px stops iOS Safari from zooming in when an input gets focus */
+    input[type=text], select, textarea { font-size: 16px; }
+  }
 </style>
 </head>
 <body>

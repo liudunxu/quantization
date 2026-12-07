@@ -37,6 +37,20 @@ TEMPLATE = """<!DOCTYPE html>
   .NEUTRAL {{ color:var(--muted); }}
   .factors {{ font-size:12px; color:var(--muted); max-width:340px; }}
   footer {{ color:var(--muted); font-size:12px; text-align:center; margin:20px 0; }}
+  /* regime banner cards (classes were referenced but never defined) */
+  .grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; }}
+  .kv {{ background:var(--bg); border-radius:8px; padding:10px 12px; }}
+  .kv .k {{ color:var(--muted); font-size:12px; margin-bottom:4px; }}
+  .kv .v {{ font-size:16px; font-weight:600; }}
+  th:first-child, td:first-child {{ position:sticky; left:0; background:var(--card); }}
+  @media (max-width:600px) {{
+    body {{ padding:10px; }}
+    .card {{ padding:12px; }}
+    h1 {{ font-size:19px; }}
+    th, td {{ padding:6px; font-size:13px; }}
+    th {{ font-size:11px; }}
+    .factors {{ max-width:170px; font-size:11px; }}
+  }}
 </style>
 </head>
 <body>
