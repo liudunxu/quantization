@@ -9,7 +9,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from scripts.market_regime import basket_regime, exposure_from_gap
+from scripts.market_regime import basket_regime, exposure_from_gap, suggested_exposure
 
 
 def _df(dates, start, end):
@@ -50,6 +50,29 @@ class TestBasketRegime(unittest.TestCase):
         # last kept date is dates[-2]: A=(10+20*298/299)/10, B=C=20/10 on base 10
         a_norm = (10 + 20 * 298 / 299) / 10
         self.assertAlmostEqual(reg["basket"], (a_norm + 2.0 + 2.0) / 3, places=6)
+
+
+class TestSuggestedExposure(unittest.TestCase):
+    def test_vol_targeting_only_scales_down(self):
+        # full trend signal, calm market -> unchanged
+        self.assertEqual(suggested_exposure(0.05, 0.10), 1.0)
+        # 30% realized vol -> 15/30 = half
+        self.assertEqual(suggested_exposure(0.05, 0.30), 0.5)
+        # never levered, even when vol is tiny
+        self.assertEqual(suggested_exposure(0.05, 0.01), 1.0)
+        # ramp already zero -> stays zero
+        self.assertEqual(suggested_exposure(-0.05, 0.60), 0.0)
+        # unknown vol -> fall back to the trend ramp
+        self.assertEqual(suggested_exposure(0.0, float("nan")), 0.5)
+        self.assertEqual(suggested_exposure(0.0, None), 0.5)
+
+    def test_basket_regime_exposes_vol_and_trend_exposure(self):
+        dates = pd.bdate_range("2024-01-01", periods=300)
+        dfs = {"A": _df(dates, 10, 30), "B": _df(dates, 10, 25)}
+        reg = basket_regime(dfs)
+        self.assertIn("vol20", reg)
+        self.assertEqual(reg["trend_exposure"], exposure_from_gap(reg["gap50"]))
+        self.assertLessEqual(reg["suggested_exposure"], reg["trend_exposure"])
 
 
 class TestExposureFromGap(unittest.TestCase):

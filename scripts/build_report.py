@@ -149,19 +149,24 @@ def regime_banner(regime):
         cls = "UP" if bull else "DOWN"
         state = "多头" if bull else "空头"
         exp = m.get("suggested_exposure", 0)
+        trend_exp = m.get("trend_exposure", exp)
         gap = m.get("gap50")
         gap_str = f"MA50 {gap:+.1%}" if gap is not None else "MA50 n/a"
+        vol = m.get("vol20")
+        vol_str = f" · 波动率 {vol:.0%}" if vol is not None else ""
+        scaled = (f"（趋势 {trend_exp:.0%} × 波动率下调）"
+                  if trend_exp > exp else "")
         strength = m.get("trend_strength", 0)
         cards.append(
             f"<div class='kv'><div class='k'>{g}（{m.get('contributing', m.get('n', 0))}只篮子）</div>"
-            f"<div class='v {cls}'>{state} · 建议仓位 {exp:.0%}</div>"
-            f"<div style='font-size:12px;color:var(--muted)'>{gap_str} · {strength}/3 均线上方</div></div>"
+            f"<div class='v {cls}'>{state} · 建议仓位 {exp:.0%}{scaled}</div>"
+            f"<div style='font-size:12px;color:var(--muted)'>{gap_str} · {strength}/3 均线上方{vol_str}</div></div>"
         )
     return (
         "<div class='card' style='margin-bottom:16px'>"
         "<div style='font-size:13px;color:var(--muted);margin-bottom:10px'>"
-        "市场状态 · 建议仓位（等权篮子趋势风控 — 实测最稳优势：A股 Sharpe 1.02→1.21、"
-        "回撤 −46%→−20%，2022–2026 回测）</div>"
+        "市场状态 · 建议仓位（等权篮子趋势风控 + 波动率目标 — 实测最稳优势：A股 Sharpe 0.80→1.14、"
+        "回撤 −46%→−12%，2022–2026 回测）</div>"
         "<div class='grid'>" + "".join(cards) + "</div></div>"
     )
 

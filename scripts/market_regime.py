@@ -6,7 +6,8 @@ basket trend is down: Sharpe 1.05->1.40, drawdown -45%->-18%, A-shares 701d).
 
 Primary signal: basket close vs MA50 (validated). MA100/200 shown as context.
 Suggested exposure: ramp on the MA50 gap, in 25% steps (+3% -> 100%, 0 -> 50%,
--3% -> 0%) — beat the 0/100 rule on Sharpe, drawdown and turnover.
+-3% -> 0%) — beat the 0/100 rule on Sharpe, drawdown and turnover — then scaled
+down when the basket's 20-day realized volatility exceeds 15% (no leverage).
 
 Usage:
     python scripts/market_regime.py --max-stocks 60 --out market_regime.json
@@ -35,6 +36,19 @@ def exposure_from_gap(gap50, band=0.03, step=0.25):
     """
     x = min(max(0.5 + gap50 / (2 * band), 0.0), 1.0)
     return round(x / step) * step
+
+
+def suggested_exposure(gap50, vol20, band=0.03, step=0.25, target_vol=0.15):
+    """Trend ramp, then volatility targeting: never levered, only scaled down.
+
+    vol20 is the basket's annualized 20-day realized volatility. Cutting
+    exposure in high-vol regimes took A-share drawdown -20% -> -12% and HK
+    -36% -> -18% at a slightly higher Sharpe (docs §8).
+    """
+    base = exposure_from_gap(gap50, band, step)
+    if base == 0 or not (isinstance(vol20, (int, float)) and vol20 > 0):
+        return base  # also covers NaN / None / zero vol
+    return round(min(1.0, target_vol / vol20) * base / step) * step
 
 
 def basket_regime(dfs):
@@ -81,7 +95,11 @@ def basket_regime(dfs):
     # primary regime: MA50 (validated)
     bull = out.get("ma50") == "above"
     out["regime"] = "bull" if bull else "bear"
-    out["suggested_exposure"] = exposure_from_gap(out["gap50"])
+    vol20 = float(basket.pct_change().rolling(20).std().iloc[-1] * 252 ** 0.5)
+    # NaN would serialize as invalid JSON in api.json
+    out["vol20"] = vol20 if vol20 == vol20 else None
+    out["trend_exposure"] = exposure_from_gap(out["gap50"])  # before risk scaling
+    out["suggested_exposure"] = suggested_exposure(out["gap50"], vol20)
     out["trend_strength"] = above_count  # 0..3 MAs above
     return out
 
@@ -126,9 +144,13 @@ def main():
     codes = args.codes.split(",") if args.codes else None
     result = compute_market_regime(codes=codes, days=args.days, max_stocks=args.max_stocks)
     for g, reg in result["markets"].items():
+        scaled = reg["suggested_exposure"] < reg["trend_exposure"]
         print(f"{g}: {reg['regime']} (MA50 {reg.get('ma50')}, "
               f"gap {reg.get('gap50', 0):+.1%}) -> 建议仓位 {reg['suggested_exposure']:.0%} "
-              f"[{reg['trend_strength']}/3 均线上方, 有效 {reg.get('contributing', reg['n'])}/{reg['n']} 只]")
+              f"[波动率 {reg.get('vol20') or 0:.0%}"
+              + (f", 趋势仓位 {reg['trend_exposure']:.0%} 已按波动率下调" if scaled else "")
+              + f", {reg['trend_strength']}/3 均线上方, "
+              f"有效 {reg.get('contributing', reg['n'])}/{reg['n']} 只]")
 
     if args.out:
         Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=2))

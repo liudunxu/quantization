@@ -237,13 +237,16 @@ async function loadRegime() {
       const color = bull ? "var(--up)" : "var(--down)";
       const state = bull ? "多头" : "空头";
       const gap = m.gap50 != null ? `MA50 ${(m.gap50*100).toFixed(1)}%` : "MA50 n/a";
+      const exp = m.suggested_exposure || 0, trendExp = m.trend_exposure ?? exp;
+      const scaled = trendExp > exp ? `（趋势 ${(trendExp*100).toFixed(0)}% × 波动率下调）` : "";
+      const vol = m.vol20 != null ? ` · 波动率 ${(m.vol20*100).toFixed(0)}%` : "";
       return `<div class="kv"><div class="k">${g}（${m.contributing||m.n||0}只篮子）</div>
-        <div class="v" style="color:${color}">${state} · 建议仓位 ${(m.suggested_exposure*100).toFixed(0)}%</div>
-        <div style="font-size:12px;color:var(--muted)">${gap} · ${m.trend_strength||0}/3 均线上方</div></div>`;
+        <div class="v" style="color:${color}">${state} · 建议仓位 ${(exp*100).toFixed(0)}%${scaled}</div>
+        <div style="font-size:12px;color:var(--muted)">${gap} · ${m.trend_strength||0}/3 均线上方${vol}</div></div>`;
     }).join("");
     if (cards) {
       $("#regime-banner").innerHTML = `<div class="card" style="margin-bottom:16px">
-        <div style="font-size:13px;color:var(--muted);margin-bottom:10px">市场状态 · 建议仓位（等权篮子趋势风控 — 实测最稳优势：A股 Sharpe 1.02→1.21、回撤 −46%→−20%，2022–2026 回测）</div>
+        <div style="font-size:13px;color:var(--muted);margin-bottom:10px">市场状态 · 建议仓位（等权篮子趋势风控 + 波动率目标 — 实测最稳优势：A股 Sharpe 0.80→1.14、回撤 −46%→−12%，2022–2026 回测）</div>
         <div class="grid">${cards}</div></div>`;
     }
   } catch {}
