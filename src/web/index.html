@@ -347,7 +347,7 @@ function renderResult(r) {
         <div><div class="section-title">看涨因素</div><ul class="factors bull">${factors(r.bullish_factors, r.bullish_details) || "<li>无</li>"}</ul></div>
         <div><div class="section-title">看跌因素</div><ul class="factors bear">${factors(r.bearish_factors, r.bearish_details) || "<li>无</li>"}</ul></div>
       </div>
-      <div class="why" style="margin:8px 0 0">重要程度：高=趋势/动量（实测比 ML 更准）· 中=确认/风险类 · 低=震荡类（仅辅助，信号不稳）</div>
+      <div class="why" style="margin:8px 0 0">重要程度为启发式分类（高=趋势/动量 · 中=确认/风险 · 低=震荡）；各指标的实测命中率见每日信号页（样本 ≥30 才公布）。</div>
     </div>`;
   $("#result").classList.remove("hidden");
 }

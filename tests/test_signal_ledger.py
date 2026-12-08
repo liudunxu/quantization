@@ -81,5 +81,21 @@ class TestReportHitRate(unittest.TestCase):
         self.assertEqual(hit_rate_str(None, "ma"), "")
 
 
+class TestImportanceTier(unittest.TestCase):
+    def test_measured_rate_overrides_heuristic(self):
+        from scripts.build_report import importance_tier
+        stats = {"indicators": {
+            "ma": {"h5": {"n": 100, "hit_rate": 0.505}},   # heuristic 3 -> mid
+            "atr": {"h5": {"n": 100, "hit_rate": 0.567}},  # heuristic 2 -> high
+            "volume": {"h5": {"n": 100, "hit_rate": 0.424}},  # -> low
+            "rsi": {"h5": {"n": 10, "hit_rate": None}},
+        }}
+        self.assertEqual(importance_tier(stats, "ma", 3), (2, True))
+        self.assertEqual(importance_tier(stats, "atr", 2), (3, True))
+        self.assertEqual(importance_tier(stats, "volume", 2), (1, True))
+        self.assertEqual(importance_tier(stats, "rsi", 1), (1, False))
+        self.assertEqual(importance_tier(None, "ma", 3), (3, False))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -193,6 +193,19 @@ def load_rows(src):
     return [r for r in rows if isinstance(r, dict) and "error" not in r]
 
 
+def importance_tier(signal_stats, key, fallback):
+    """Measured 5-day hit rate decides the tier once there are >=30 samples.
+
+    >=55% high, 50-55% mid, <50% low. Below the sample gate, fall back to the
+    heuristic in indicator_guide (and the caller marks it as such).
+    """
+    h5 = (((signal_stats or {}).get("indicators") or {}).get(key or "") or {}).get("h5") or {}
+    rate = h5.get("hit_rate")
+    if rate is None:
+        return fallback, False
+    return (3 if rate >= 0.55 else 2 if rate >= 0.50 else 1), True
+
+
 def hit_rate_str(signal_stats, key):
     """Measured 5-day hit rate for an indicator; counts only below the sample gate."""
     entry = ((signal_stats or {}).get("indicators") or {}).get(key or "")
@@ -234,13 +247,18 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             det = (r.get("bullish_details") if d == "UP"
                    else r.get("bearish_details")) or []
             if det:
-                factors = "".join(
-                    f"<div class='f'><span class='imp imp{f.get('importance', 1)}'>"
-                    f"{IMPORTANCE_LABEL.get(f.get('importance'), '低')}</span>{f['text']}"
-                    f"{hit_rate_str(signal_stats, f.get('key'))}"
-                    f"<div class='why'>{f.get('why', '')}</div></div>"
-                    for f in det[:2]
-                )
+                parts = []
+                for f in det[:2]:
+                    tier, measured = importance_tier(signal_stats, f.get("key"),
+                                                     f.get("importance", 1))
+                    mark = "" if measured else "（启发式）"
+                    parts.append(
+                        f"<div class='f'><span class='imp imp{tier}'>"
+                        f"{IMPORTANCE_LABEL.get(tier, '低')}</span>{mark}{f['text']}"
+                        f"{hit_rate_str(signal_stats, f.get('key'))}"
+                        f"<div class='why'>{f.get('why', '')}</div></div>"
+                    )
+                factors = "".join(parts)
             else:
                 factors = "；".join((r.get("bullish_factors") or [])[:2]) if d == "UP" \
                     else "；".join((r.get("bearish_factors") or [])[:2])
@@ -271,9 +289,10 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             )
         table = (
             "<div class='legend'>因素重要程度："
-            "<span class='imp imp3'>高</span>趋势/动量（实测比 ML 更准）　"
-            "<span class='imp imp2'>中</span>确认/风险类　"
-            "<span class='imp imp1'>低</span>震荡类（仅辅助，信号不稳）</div>"
+            "<span class='imp imp3'>高</span>5 日命中率 ≥55%　"
+            "<span class='imp imp2'>中</span>50–55%　"
+            "<span class='imp imp1'>低</span>&lt;50%　"
+            "（样本 ≥30 时按实测分档；不足则标「启发式」，按 趋势/确认/震荡 分类）</div>"
             "<div class='legend'>个股方向以<b>趋势（价格 vs MA50）</b>为主：实测 5 日命中率约 52%，"
             "仅略高于随机；<b>ML 方向约 50%</b>（≈抛硬币），信号一致或高置信筛选也未能稳定提高命中率，"
             "故仅作参考。请勿把「置信度」当作上涨概率。</div>"
