@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""HK open-gap direction estimate from the overnight ADR move.
+
+Measured hit rate ~67% (see docs §8) — the one signal in this project clearly
+above 55%. BUT the information arrives after HK's previous close (US close is
+~05:00 Beijing) and the gap is realized at the 09:30 open, so it CANNOT be used
+to enter a position that day. It is shown for context / existing holdings only.
+
+Usage:
+    python scripts/hk_gap.py --out hk_gap.json
+"""
+
+import argparse
+import json
+import sys
+import warnings
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+warnings.filterwarnings("ignore")
+
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+import yfinance as yf  # noqa: E402
+
+from src.data_providers import fetch_stock_data  # noqa: E402
+from src.utils.stock_info import STOCK_NAMES  # noqa: E402
+
+# HK stocks with a liquid US ADR; the ADR's overnight move leads the HK open.
+ADR = {"0700.HK": "TCEHY", "9988.HK": "BABA", "3690.HK": "MPNGY", "1810.HK": "XIACY",
+       "9868.HK": "XPEV", "2015.HK": "LI", "9987.HK": "YUMC", "3896.HK": "KC",
+       "9961.HK": "TCOM", "2020.HK": "ANPDY", "0522.HK": "ASMVY", "0981.HK": "SMICY"}
+
+CAVEAT = ("信号在美股收盘后（北京约 05:00）才产生，跳空在 09:30 开盘即发生："
+          "无法用于当日建仓，仅供持仓与开盘预期参考。命中率不含交易成本。")
+
+
+def _us_returns(ticker):
+    df = yf.download(ticker, start="2021-01-01", progress=False, auto_adjust=True)
+    if df is None or df.empty:
+        return None
+    idx = pd.to_datetime(df.index)
+    if idx.tz is not None:
+        idx = idx.tz_convert(None)
+    s = pd.Series(np.ravel(df["Close"].values), index=idx.normalize())
+    return s[~s.index.duplicated(keep="last")].pct_change()
+
+
+def gap_stats(hk_close, hk_open, adr_ret):
+    """Historical hit rate of sign(overnight ADR) vs sign(next open gap)."""
+    gap = hk_open / hk_close.shift(1) - 1
+    prev = pd.Series([float(adr_ret.loc[adr_ret.index[adr_ret.index < t][-1]])
+                      if len(adr_ret.index[adr_ret.index < t]) else np.nan
+                      for t in hk_close.index], index=hk_close.index)
+    m = gap.notna() & prev.notna() & (gap != 0) & (prev != 0)
+    g, p = gap[m], prev[m]
+    if len(g) < 60:
+        return None
+    hit = int((np.sign(g) == np.sign(p)).sum())
+    latest = float(prev.dropna().iloc[-1]) if prev.notna().any() else None
+    return {"n": len(g), "hits": hit, "hit_rate": round(hit / len(g), 4),
+            "adr_ret": latest,
+            "direction": (1 if latest > 0 else -1) if latest else 0}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--days", type=int, default=400)
+    args = ap.parse_args()
+
+    rows = []
+    for hk, tk in ADR.items():
+        try:
+            adr = _us_returns(tk)
+            df = fetch_stock_data(hk, days=args.days)
+            if adr is None or df is None or df.empty:
+                continue
+            d = df.set_index(pd.to_datetime(df["date"]))
+            d = d[~d.index.duplicated(keep="last")].sort_index()
+            st = gap_stats(d["close"].astype(float), d["open"].astype(float), adr)
+            if not st or not st["direction"]:
+                continue
+            rows.append({"code": hk, "name": STOCK_NAMES.get(hk, hk), "adr": tk, **st})
+        except Exception as e:
+            print(f"  skip {hk}: {str(e)[:60]}", file=sys.stderr)
+    rows.sort(key=lambda r: -r["hit_rate"])
+    total_n = sum(r["n"] for r in rows)
+    total_hit = sum(r["hits"] for r in rows)
+    cst = timezone(timedelta(hours=8))
+    payload = {
+        "generated": datetime.now(cst).strftime("%Y-%m-%d %H:%M"),
+        "n": total_n, "hits": total_hit,
+        "hit_rate": round(total_hit / total_n, 4) if total_n else None,
+        "caveat": CAVEAT, "rows": rows,
+    }
+    Path(args.out).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    print(f"hk gap written: {len(rows)} stocks, pooled hit rate "
+          f"{payload['hit_rate']:.1%} (n={total_n})" if total_n else "hk gap: no data")
+
+
+if __name__ == "__main__":
+    main()

@@ -90,8 +90,11 @@ jobs:
       - name: Review yesterday's calls
         run: python scripts/review.py --out review.json
         continue-on-error: true
+      - name: HK open-gap estimate (ADR overnight signal)
+        run: python scripts/hk_gap.py --out hk_gap.json
+        continue-on-error: true
       - name: Build static report
-        run: python scripts/build_report.py signals.json site/ market_regime.json commentary.json signal_stats.json review.json
+        run: python scripts/build_report.py signals.json site/ market_regime.json commentary.json signal_stats.json review.json hk_gap.json
       - name: Persist signal ledger
         run: |
           git config user.name "github-actions[bot]"

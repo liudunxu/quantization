@@ -83,6 +83,9 @@ python scripts/build_report.py signals.json site/ market_regime.json
 - **昨日复盘**：同一趟开盘前的运行里，用昨日收盘结果给昨日发出的趋势方向打分
   （`scripts/review.py`），页面顶部「昨日复盘」卡片 + `api.json.review`。
   注意：命中率**未扣交易成本**；实测 1 日命中率约 52%，不足以单独作为买卖依据。
+- **港股开盘跳空预估**（`scripts/hk_gap.py`）：ADR 隔夜信号预测今日开盘高开/低开，
+  实测命中率 ~65%（唯一 >55% 的信号）。**不可用于当日建仓**（信号在收盘后才产生），
+  页面红字标明，仅供持仓参考；`api.json.hk_gap`。
 - **JSON API（静态，无需服务器）**：`https://stock.zkwatcher.top/api.json`
   （旧地址 `https://liudunxu.github.io/quantization/api.json` 会 301 过去）。
   与页面同源同批数据，结构 `{generated, target, regime, results}`；`results` 即表格行，

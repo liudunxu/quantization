@@ -84,6 +84,7 @@ TEMPLATE = """<!DOCTYPE html>
   </nav>
   {regime}
   {commentary}
+  {hk_gap}
   {review}
   <div class="card">
     {table}
@@ -220,6 +221,29 @@ def hit_rate_str(signal_stats, key):
     return f"<div class='why'>实测 1 日命中率 {rate:.0%}（n={n}）</div>"
 
 
+def hk_gap_card(payload):
+    if not payload or not payload.get("rows"):
+        return ""
+    rows = "".join(
+        f"<tr><td>{r['code']}</td><td>{html.escape(r['name'])}</td>"
+        f"<td class='{'UP' if r['adr_ret'] > 0 else 'DOWN'}'>{r['adr_ret']:+.2%}</td>"
+        f"<td class='{'UP' if r['direction'] > 0 else 'DOWN'}'>"
+        f"{'高开' if r['direction'] > 0 else '低开'}</td>"
+        f"<td>{r['hit_rate']:.0%}</td></tr>"
+        for r in payload["rows"][:8]
+    )
+    rate = payload.get("hit_rate")
+    rate_str = f"{rate:.0%}（n={payload['n']}）" if rate is not None else "样本不足"
+    return (
+        "<div class='card' style='margin-bottom:16px'>"
+        f"<div style='font-size:13px;color:var(--muted);margin-bottom:6px'>"
+        f"港股今日开盘跳空方向预估 · ADR 隔夜信号 · 实测命中率 {rate_str}</div>"
+        f"<div style='font-size:12px;color:var(--up);margin-bottom:8px'>{html.escape(payload['caveat'])}</div>"
+        "<table><thead><tr><th>代码</th><th>名称</th><th>ADR 隔夜</th><th>预估开盘</th><th>实测命中率</th></tr></thead>"
+        f"<tbody>{rows}</tbody></table></div>"
+    )
+
+
 def review_card(payload):
     r = (payload or {}).get("review")
     if not r:
@@ -257,7 +281,7 @@ def commentary_card(c):
 
 
 def build(rows, generated, target, regime=None, commentary=None, signal_stats=None,
-          review=None):
+          review=None, hk_gap=None):
     if not rows:
         table = '<p style="color:var(--muted)">今日无信号（扫描失败或全部为中性）。</p>'
     else:
@@ -337,7 +361,8 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                            target=target or "-", table=table,
                            regime=regime_banner(regime),
                            commentary=commentary_card(commentary),
-                           review=review_card(review))
+                           review=review_card(review),
+                           hk_gap=hk_gap_card(hk_gap))
 
 
 def main():
@@ -376,8 +401,14 @@ def main():
             review = json.loads(Path(sys.argv[6]).read_text(encoding="utf-8"))
         except Exception as e:
             print(f"warning: could not read review ({e})", file=sys.stderr)
+    hk_gap = None
+    if len(sys.argv) >= 8:
+        try:
+            hk_gap = json.loads(Path(sys.argv[7]).read_text(encoding="utf-8"))
+        except Exception as e:
+            print(f"warning: could not read hk gap ({e})", file=sys.stderr)
     (out_dir / "index.html").write_text(
-        build(rows, generated, target, regime, commentary, signal_stats, review),
+        build(rows, generated, target, regime, commentary, signal_stats, review, hk_gap),
         encoding="utf-8"
     )
     # Machine-readable twin of the page. Pages sends Access-Control-Allow-Origin: *,
@@ -387,6 +418,7 @@ def main():
                     "regime": regime, "commentary": commentary,
                     "signal_stats": signal_stats,
                     "review": (review or {}).get("review"),
+                    "hk_gap": hk_gap,
                     "results": rows}, ensure_ascii=False),
         encoding="utf-8",
     )
