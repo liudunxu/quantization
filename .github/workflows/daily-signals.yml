@@ -83,8 +83,12 @@ jobs:
           python scripts/signal_ledger.py record --signals signals.json
           python scripts/signal_ledger.py stats --out signal_stats.json
         continue-on-error: true
+      # Same pre-open run reviews yesterday: by now yesterday's close is final.
+      - name: Review yesterday's calls
+        run: python scripts/review.py --out review.json
+        continue-on-error: true
       - name: Build static report
-        run: python scripts/build_report.py signals.json site/ market_regime.json commentary.json signal_stats.json
+        run: python scripts/build_report.py signals.json site/ market_regime.json commentary.json signal_stats.json review.json
       - name: Persist signal ledger
         run: |
           git config user.name "github-actions[bot]"

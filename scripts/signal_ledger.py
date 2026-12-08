@@ -35,7 +35,7 @@ from src.predictors.indicator_guide import INDICATORS  # noqa: E402
 
 ROOT = Path(__file__).parent.parent
 LEDGER = ROOT / "ledger" / "signal_opinions.jsonl"
-HORIZONS = (5, 10)
+HORIZONS = (1, 5, 10)
 MIN_SAMPLES = 30
 WARMUP = 60
 
@@ -79,6 +79,12 @@ def opinions_from_signals(rows):
                 if d.get("key"):
                     out.append({"date": date, "code": code, "indicator": d["key"],
                                 "direction": direction, "source": "live"})
+        # the page's headline call (trend vs MA50), so the daily review can score
+        # what was actually published, not just the individual indicators
+        if r.get("trend_ma50") in ("up", "down"):
+            out.append({"date": date, "code": code, "indicator": "_trend",
+                        "direction": 1 if r["trend_ma50"] == "up" else -1,
+                        "source": "live"})
     return out
 
 

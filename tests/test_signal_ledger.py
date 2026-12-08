@@ -71,8 +71,8 @@ class TestReportHitRate(unittest.TestCase):
     def test_rate_shown_only_above_gate(self):
         from scripts.build_report import hit_rate_str
         stats = {"indicators": {
-            "ma": {"h5": {"n": 120, "hit_rate": 0.58}},
-            "rsi": {"h5": {"n": 12, "hit_rate": None}},
+            "ma": {"h1": {"n": 120, "hit_rate": 0.58}},
+            "rsi": {"h1": {"n": 12, "hit_rate": None}},
         }}
         self.assertIn("58%", hit_rate_str(stats, "ma"))
         self.assertIn("n=120", hit_rate_str(stats, "ma"))
@@ -85,16 +85,39 @@ class TestImportanceTier(unittest.TestCase):
     def test_measured_rate_overrides_heuristic(self):
         from scripts.build_report import importance_tier
         stats = {"indicators": {
-            "ma": {"h5": {"n": 100, "hit_rate": 0.505}},   # heuristic 3 -> mid
-            "atr": {"h5": {"n": 100, "hit_rate": 0.567}},  # heuristic 2 -> high
-            "volume": {"h5": {"n": 100, "hit_rate": 0.424}},  # -> low
-            "rsi": {"h5": {"n": 10, "hit_rate": None}},
+            "ma": {"h1": {"n": 100, "hit_rate": 0.505}},   # heuristic 3 -> mid
+            "atr": {"h1": {"n": 100, "hit_rate": 0.567}},  # heuristic 2 -> high
+            "volume": {"h1": {"n": 100, "hit_rate": 0.424}},  # -> low
+            "rsi": {"h1": {"n": 10, "hit_rate": None}},
         }}
         self.assertEqual(importance_tier(stats, "ma", 3), (2, True))
         self.assertEqual(importance_tier(stats, "atr", 2), (3, True))
         self.assertEqual(importance_tier(stats, "volume", 2), (1, True))
         self.assertEqual(importance_tier(stats, "rsi", 1), (1, False))
         self.assertEqual(importance_tier(None, "ma", 3), (3, False))
+
+
+class TestReview(unittest.TestCase):
+    def test_scores_previous_session_only(self):
+        from scripts.review import build_review
+        dates = pd.bdate_range("2026-01-01", periods=6)
+        closes = {"X": pd.Series([100, 102, 101, 103, 104, 105], index=dates, dtype=float),
+                  "Y": pd.Series([100, 99, 98, 97, 96, 95], index=dates, dtype=float)}
+        d = dates[3].strftime("%Y-%m-%d")
+        ops = [{"date": d, "code": "X", "indicator": "_trend", "direction": 1},
+               {"date": d, "code": "Y", "indicator": "_trend", "direction": 1},
+               {"date": d, "code": "X", "indicator": "ma", "direction": 1},
+               {"date": dates[5].strftime("%Y-%m-%d"), "code": "X",
+                "indicator": "_trend", "direction": 1}]
+        r = build_review(ops, closes)
+        self.assertEqual(r["date"], d)          # latest _trend date, not the last bar
+        self.assertEqual(r["n"], 2)             # indicator opinions excluded
+        self.assertEqual(r["hits"], 1)          # X up (hit), Y down (miss)
+        self.assertEqual(r["hit_rate"], 0.5)
+
+    def test_no_calls_returns_none(self):
+        from scripts.review import build_review
+        self.assertIsNone(build_review([], {}))
 
 
 if __name__ == "__main__":

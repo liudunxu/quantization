@@ -114,6 +114,8 @@ flowchart LR
 ## 6. 预测入口（`scripts/predict.py` / `scripts/scan.py`）
 
 - 读 `model.training` 的 forward_days/threshold；多模型集成 → EnsemblePredictor → 方向+置信度。
+  **forward_days=1（预测当日）**：工作流在开盘前运行，用昨日收盘预测今天，可于今日开盘执行。
+  模型/指标缓存键含期限，换期限不会复用旧模型。数据滞后的股票在页面标「数据滞后」。
 - 训练/评估切分带 **purge**（剔除 forward_days 前视行）；评估按预测期收益打分。
 - 预测缓存 24h（含参数键）；`scan --slow` 真正重训。
 - 输出附带趋势信号 `trend_ma50` / `trend_gap` / `momentum_20d` 与预测窗口终点 `target_date`。
@@ -127,7 +129,10 @@ flowchart LR
   去重），工作流提交回仓库。命中率是派生量，每次从台账 + 价格重算：方向一致且收益非零才算 hit，
   零收益算 miss；按 指标 × 期限（5/10 日）分桶，**样本 ≥30 才公布命中率**，否则只给计数。
   `backfill` 用历史重放补齐（规则在某天的输出即当天会发出的观点，等价于实时记录）。
-  页面因素旁显示「实测 5 日命中率（n=…）」，`api.json.signal_stats` 同步提供。
+  页面因素旁显示「实测 1 日命中率（n=…）」，`api.json.signal_stats` 同步提供。
+- **昨日复盘**（`scripts/review.py`，同一趟开盘前运行）：台账里额外记录页面主信号
+  （`indicator="_trend"`），复盘取**最近一个已有结果的日期**（当天刚发出的预测还没有结果），
+  用次日实际涨跌打分，页面「昨日复盘」卡片 + `api.json.review`。命中率不含交易成本。
 
 ---
 

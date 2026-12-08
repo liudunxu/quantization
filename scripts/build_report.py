@@ -76,14 +76,15 @@ TEMPLATE = """<!DOCTYPE html>
 <body>
 <div class="container">
   <h1>📈 每日股票信号</h1>
-  <div class="sub" data-gen="{generated}">生成时间：{generated}（北京时间）· 预测窗口终点：{target} ·
-    默认按<b>趋势MA50强度</b>排序（实测对单股方向比ML更准）· 基于最新收盘预测未来数日方向（非当日）· 仅供研究参考，不构成投资建议</div>
+  <div class="sub" data-gen="{generated}">生成时间：{generated}（北京时间）· 预测日：{target} ·
+    默认按<b>趋势MA50强度</b>排序 · 开盘前生成，基于最新收盘预测<b>当日</b>涨跌方向（可于今日开盘执行）· 仅供研究参考，不构成投资建议</div>
   <nav class="nav">
     <a class="active" href="./">每日信号</a>
     <a href="https://quantization.onrender.com/">交互应用 · 单股预测 / 批量扫描</a>
   </nav>
   {regime}
   {commentary}
+  {review}
   <div class="card">
     {table}
   </div>
@@ -199,24 +200,47 @@ def importance_tier(signal_stats, key, fallback):
     >=55% high, 50-55% mid, <50% low. Below the sample gate, fall back to the
     heuristic in indicator_guide (and the caller marks it as such).
     """
-    h5 = (((signal_stats or {}).get("indicators") or {}).get(key or "") or {}).get("h5") or {}
-    rate = h5.get("hit_rate")
+    h1 = (((signal_stats or {}).get("indicators") or {}).get(key or "") or {}).get("h1") or {}
+    rate = h1.get("hit_rate")
     if rate is None:
         return fallback, False
     return (3 if rate >= 0.55 else 2 if rate >= 0.50 else 1), True
 
 
 def hit_rate_str(signal_stats, key):
-    """Measured 5-day hit rate for an indicator; counts only below the sample gate."""
+    """Measured 1-day hit rate for an indicator; counts only below the sample gate."""
     entry = ((signal_stats or {}).get("indicators") or {}).get(key or "")
-    h5 = (entry or {}).get("h5") or {}
-    n = h5.get("n", 0)
+    h1 = (entry or {}).get("h1") or {}
+    n = h1.get("n", 0)
     if not n:
         return ""
-    rate = h5.get("hit_rate")
+    rate = h1.get("hit_rate")
     if rate is None:
         return f"<div class='why'>实测样本 {n}（不足 30，暂不给命中率）</div>"
-    return f"<div class='why'>实测 5 日命中率 {rate:.0%}（n={n}）</div>"
+    return f"<div class='why'>实测 1 日命中率 {rate:.0%}（n={n}）</div>"
+
+
+def review_card(payload):
+    r = (payload or {}).get("review")
+    if not r:
+        return ""
+    rows = "".join(
+        f"<tr><td>{x['code']}</td>"
+        f"<td class='{'UP' if x['predicted'] > 0 else 'DOWN'}'>"
+        f"{'看涨' if x['predicted'] > 0 else '看跌'}</td>"
+        f"<td class='{'UP' if x['actual'] > 0 else 'DOWN'}'>{x['actual']:+.2%}</td>"
+        f"<td>{'✓' if x['hit'] else '✗'}</td></tr>"
+        for x in r["rows"][:8]
+    )
+    return (
+        "<div class='card' style='margin-bottom:16px'>"
+        f"<div style='font-size:13px;color:var(--muted);margin-bottom:8px'>"
+        f"昨日复盘 · {r['date']} 的趋势方向 vs 当日实际涨跌："
+        f"{r['hits']}/{r['n']} 命中（{r['hit_rate']:.0%}）· 仅方向判断，不含成本</div>"
+        "<table><thead><tr><th>代码</th><th>预测</th><th>实际</th><th>命中</th></tr></thead>"
+        f"<tbody>{rows}</tbody></table>"
+        "<div style='font-size:12px;color:var(--muted);margin-top:6px'>按实际涨跌升序，展示前 8 只</div></div>"
+    )
 
 
 def commentary_card(c):
@@ -232,7 +256,8 @@ def commentary_card(c):
     )
 
 
-def build(rows, generated, target, regime=None, commentary=None, signal_stats=None):
+def build(rows, generated, target, regime=None, commentary=None, signal_stats=None,
+          review=None):
     if not rows:
         table = '<p style="color:var(--muted)">今日无信号（扫描失败或全部为中性）。</p>'
     else:
@@ -263,7 +288,9 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                 factors = "；".join((r.get("bullish_factors") or [])[:2]) if d == "UP" \
                     else "；".join((r.get("bearish_factors") or [])[:2])
             code, name = r.get("stock_code", ""), r.get("stock_name", "")
-            target = r.get("target_date", "")
+            row_target = r.get("target_date", "")
+            # data-source lag: a 1-day target already in the past is not a call
+            stale = "（数据滞后）" if row_target and target and row_target < target else ""
             gap = r.get("trend_gap")
             trend = r.get("trend_ma50")
             if gap is not None:
@@ -284,32 +311,33 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                 f"<td data-v='{dir_rank.get(d, 1)}' class='{d}'>{dir_text(d)}</td>"
                 f"<td data-v='{conf}'>{conf:.0%}</td>"
                 f"<td data-v='{price if price is not None else -1}'>{price_str}</td>"
-                f"<td data-v='{target}'>{target}</td>"
+                f"<td data-v='{row_target}'>{row_target}{stale}</td>"
                 f"<td class='factors'>{factors}</td></tr>"
             )
         table = (
             "<div class='legend'>因素重要程度："
-            "<span class='imp imp3'>高</span>5 日命中率 ≥55%　"
+            "<span class='imp imp3'>高</span>1 日命中率 ≥55%　"
             "<span class='imp imp2'>中</span>50–55%　"
             "<span class='imp imp1'>低</span>&lt;50%　"
             "（样本 ≥30 时按实测分档；不足则标「启发式」，按 趋势/确认/震荡 分类）</div>"
-            "<div class='legend'>个股方向以<b>趋势（价格 vs MA50）</b>为主：实测 5 日命中率约 52%，"
+            "<div class='legend'>个股方向以<b>趋势（价格 vs MA50）</b>为主：实测 1 日命中率约 52%，"
             "仅略高于随机；<b>ML 方向约 50%</b>（≈抛硬币），信号一致或高置信筛选也未能稳定提高命中率，"
             "故仅作参考。请勿把「置信度」当作上涨概率。</div>"
-            "<div class='legend'>「实测 5 日命中率」= 该指标历史信号方向与未来 5 日涨跌一致的比例，"
+            "<div class='legend'>「实测 1 日命中率」= 该指标历史信号方向与次日涨跌一致的比例，"
             "来自持久化信号台账（样本 ≥30 才显示命中率）。</div>"
             "<table><thead><tr>"
             "<th data-i='0'>代码</th><th data-i='1'>名称</th>"
             "<th data-i='2'>趋势方向（vs MA50）</th><th data-i='3'>20日动量</th>"
             "<th data-i='4'>ML方向（参考）</th><th data-i='5'>ML置信度</th>"
-            "<th data-i='6'>现价</th><th data-i='7'>预测至</th>"
+            "<th data-i='6'>现价</th><th data-i='7'>预测日</th>"
             "<th>主要因素</th>"
             "</tr></thead><tbody>" + "".join(body) + "</tbody></table>"
         )
     return TEMPLATE.format(date=generated[:10], generated=generated,
                            target=target or "-", table=table,
                            regime=regime_banner(regime),
-                           commentary=commentary_card(commentary))
+                           commentary=commentary_card(commentary),
+                           review=review_card(review))
 
 
 def main():
@@ -342,15 +370,24 @@ def main():
             signal_stats = json.loads(Path(sys.argv[5]).read_text(encoding="utf-8"))
         except Exception as e:
             print(f"warning: could not read signal stats ({e})", file=sys.stderr)
+    review = None
+    if len(sys.argv) >= 7:
+        try:
+            review = json.loads(Path(sys.argv[6]).read_text(encoding="utf-8"))
+        except Exception as e:
+            print(f"warning: could not read review ({e})", file=sys.stderr)
     (out_dir / "index.html").write_text(
-        build(rows, generated, target, regime, commentary, signal_stats), encoding="utf-8"
+        build(rows, generated, target, regime, commentary, signal_stats, review),
+        encoding="utf-8"
     )
     # Machine-readable twin of the page. Pages sends Access-Control-Allow-Origin: *,
     # so other apps (including browser JS) can GET this cross-origin.
     (out_dir / "api.json").write_text(
         json.dumps({"generated": generated, "target": target,
                     "regime": regime, "commentary": commentary,
-                    "signal_stats": signal_stats, "results": rows}, ensure_ascii=False),
+                    "signal_stats": signal_stats,
+                    "review": (review or {}).get("review"),
+                    "results": rows}, ensure_ascii=False),
         encoding="utf-8",
     )
     print(f"Report written: {out_dir / 'index.html'} ({len(rows)} signals) + api.json")

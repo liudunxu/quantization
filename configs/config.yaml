@@ -62,7 +62,7 @@ model:
   # (single decision path). The former per-market model.a_share/hk/us
   # sections were never read by any code and removed.
   training:
-    forward_days: 5
+    forward_days: 1
     threshold: 0.01
     use_composite_labels: true
     # Future return is the required, dominant condition (60% weight);

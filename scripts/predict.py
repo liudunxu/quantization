@@ -140,26 +140,28 @@ class PredictionService:
     def cache_prediction(self, code: str, result: dict, params_key: str = ""):
         self._pred_cache[code] = (result, time.time(), params_key)
 
-    def get_cached_model(self, code: str):
+    def get_cached_model(self, code: str, horizon: int = 5):
+        key = f"{code}|{horizon}d"
         now = time.time()
-        if code in self._model_cache:
-            if now - self._model_timestamp.get(code, 0) < self._model_ttl:
-                return self._model_cache[code]
-            del self._model_cache[code]
-            self._model_timestamp.pop(code, None)
+        if key in self._model_cache:
+            if now - self._model_timestamp.get(key, 0) < self._model_ttl:
+                return self._model_cache[key]
+            del self._model_cache[key]
+            self._model_timestamp.pop(key, None)
         return None
 
-    def cache_model(self, code: str, model):
-        self._model_cache[code] = model
-        self._model_timestamp[code] = time.time()
+    def cache_model(self, code: str, model, horizon: int = 5):
+        key = f"{code}|{horizon}d"
+        self._model_cache[key] = model
+        self._model_timestamp[key] = time.time()
 
     def _get_model_dir(self) -> Path:
         model_dir = Path("models")
         model_dir.mkdir(exist_ok=True)
         return model_dir
 
-    def load_disk_model(self, code: str):
-        model_path = self._get_model_dir() / f"{code.replace('.', '_')}_model.pkl"
+    def load_disk_model(self, code: str, horizon: int = 5):
+        model_path = self._get_model_dir() / f"{code.replace('.', '_')}_{horizon}d_model.pkl"
         if not model_path.exists():
             return None
         if time.time() - model_path.stat().st_mtime > self._model_ttl:
@@ -175,8 +177,8 @@ class PredictionService:
             logger.warning(f"Failed to load disk model for {code}: {e}")
             return None
 
-    def save_disk_model(self, code: str, model) -> bool:
-        model_path = self._get_model_dir() / f"{code.replace('.', '_')}_model.pkl"
+    def save_disk_model(self, code: str, model, horizon: int = 5) -> bool:
+        model_path = self._get_model_dir() / f"{code.replace('.', '_')}_{horizon}d_model.pkl"
         try:
             import pickle
             with open(model_path, "wb") as f:
@@ -187,8 +189,8 @@ class PredictionService:
             logger.warning(f"Failed to save disk model for {code}: {e}")
             return False
 
-    def load_disk_metrics(self, code: str) -> Optional[dict]:
-        metrics_path = self._get_model_dir() / f"{code.replace('.', '_')}_metrics.json"
+    def load_disk_metrics(self, code: str, horizon: int = 5) -> Optional[dict]:
+        metrics_path = self._get_model_dir() / f"{code.replace('.', '_')}_{horizon}d_metrics.json"
         if not metrics_path.exists():
             return None
         try:
@@ -197,8 +199,8 @@ class PredictionService:
         except Exception:
             return None
 
-    def save_disk_metrics(self, code: str, metrics: dict) -> bool:
-        metrics_path = self._get_model_dir() / f"{code.replace('.', '_')}_metrics.json"
+    def save_disk_metrics(self, code: str, metrics: dict, horizon: int = 5) -> bool:
+        metrics_path = self._get_model_dir() / f"{code.replace('.', '_')}_{horizon}d_metrics.json"
         try:
             with open(metrics_path, "w") as f:
                 json.dump(metrics, f)
@@ -292,8 +294,9 @@ def run_prediction(
         Prediction result dict
     """
     # Cache key includes the params that change the result (captured before
-    # per-stock strategy overrides below).
-    pred_params_key = f"{threshold}|{fast_mode}"
+    # per-stock strategy overrides below). The horizon is global (config).
+    _horizon = _service.config.get_section("model").get("training", {}).get("forward_days", 5)
+    pred_params_key = f"{threshold}|{fast_mode}|{_horizon}"
     if fast_mode or skip_training:
         cached = _service.get_cached_prediction(code, params_key=pred_params_key)
         if cached is not None:
@@ -411,10 +414,11 @@ def run_prediction(
                 train_df, forward_days=forward_days, threshold=threshold,
                 **label_kwargs,
             )
-        _service.cache_model(code, model)
-        _service.save_disk_model(code, model)
+        _service.cache_model(code, model, forward_days)
+        _service.save_disk_model(code, model, forward_days)
     else:
-        model = _service.get_cached_model(code) or _service.load_disk_model(code)
+        model = (_service.get_cached_model(code, forward_days)
+                 or _service.load_disk_model(code, forward_days))
         if model is None:
             if fast_mode:
                 logger.info("Fast mode: no cached model, skipping ML prediction")
@@ -434,11 +438,11 @@ def run_prediction(
                         train_df, forward_days=forward_days, threshold=threshold,
                         **label_kwargs,
                     )
-                _service.cache_model(code, model)
-                _service.save_disk_model(code, model)
+                _service.cache_model(code, model, forward_days)
+                _service.save_disk_model(code, model, forward_days)
 
     if skip_eval or fast_mode:
-        eval_metrics = _service.load_disk_metrics(code) or {
+        eval_metrics = _service.load_disk_metrics(code, forward_days) or {
             "accuracy": 0.5, "precision_up": 0.5, "recall_up": 0.5, "f1_up": 0.5,
             "precision_down": 0.5, "recall_down": 0.5, "f1_down": 0.5,
         }
@@ -446,7 +450,7 @@ def run_prediction(
         eval_metrics = _service.model_pipeline.evaluate_metrics(
             model, eval_df, threshold=threshold, forward_days=forward_days
         )
-        _service.save_disk_metrics(code, eval_metrics)
+        _service.save_disk_metrics(code, eval_metrics, forward_days)
 
     accuracy = eval_metrics["accuracy"]
 

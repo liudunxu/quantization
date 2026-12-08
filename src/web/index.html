@@ -117,7 +117,7 @@
 <div class="container">
   <header>
     <h1>📈 股票预测系统</h1>
-    <span class="sub">CatBoost 集成模型 · A股 / 港股 / 美股 · 基于最新收盘预测未来数日方向（非当日）· 仅供研究参考，不构成投资建议</span>
+    <span class="sub">CatBoost 集成模型 · A股 / 港股 / 美股 · 开盘前基于最新收盘预测当日涨跌方向（可于今日开盘执行）· 仅供研究参考，不构成投资建议</span>
   </header>
 
   <div id="regime-banner"></div>
@@ -165,7 +165,7 @@
     </div>
     <div class="card hidden" id="batch-result-card">
       <div style="color:var(--muted);font-size:12px;margin-bottom:10px;line-height:1.6">
-        方向 = 基于各股最新收盘、预测未来数个交易日（"预测至"列）的累计涨跌；非当日预测。点击表头排序，点击行看明细。
+        方向 = 基于各股最新收盘、预测当日（"预测日"列）的涨跌；开盘前生成，可于今日开盘执行。点击表头排序，点击行看明细。
       </div>
       <table id="batch-table">
         <thead>
@@ -175,7 +175,7 @@
             <th data-sort="direction">方向</th>
             <th data-sort="confidence">置信度 ↓</th>
             <th data-sort="current_price">现价</th>
-            <th data-sort="target_date">预测至</th>
+            <th data-sort="target_date">预测日</th>
           </tr>
         </thead>
         <tbody></tbody>
@@ -313,19 +313,18 @@ function renderResult(r) {
         <span class="badge ${dir}">${dirText(dir)}</span>
       </div>
       <div style="margin-top:8px;color:var(--muted);font-size:12px;line-height:1.6">
-        基于 <b style="color:var(--text)">${r.prediction_date || "-"}</b> 收盘数据，预测未来
-        <b style="color:var(--text)">${r.horizon_days || 5}</b> 个交易日（至
-        <b style="color:var(--text)">${r.target_date || "-"}</b>）的累计涨跌方向，<b>非预测当日</b>；信号可于次日开盘执行。
+        基于 <b style="color:var(--text)">${r.prediction_date || "-"}</b> 收盘数据，预测
+        <b style="color:var(--text)">${r.target_date || "-"}</b>（${r.horizon_days || 1} 个交易日）的涨跌方向；开盘前生成，可于该日开盘执行。
       </div>
       <div style="margin-top:10px">
         <span style="color:var(--muted);font-size:13px">综合置信度</span>
         <span style="font-size:20px;font-weight:700;margin-left:8px">${fmtPct(r.confidence)}</span>
         <div class="conf-bar"><div class="conf-fill" style="width:${(r.confidence||0)*100}%"></div></div>
-        <div class="why" style="margin:8px 0 0">实测：趋势信号 5 日命中率约 52%，ML 方向约 50%（≈抛硬币）；「置信度」不是上涨概率，信号一致或高置信筛选也未能稳定提高命中率。</div>
+        <div class="why" style="margin:8px 0 0">实测：趋势信号 1 日命中率约 52%，ML 方向约 50%（≈抛硬币）；「置信度」不是上涨概率，信号一致或高置信筛选也未能稳定提高命中率。命中率未扣交易成本。</div>
       </div>
       <div class="grid">
         <div class="kv"><div class="k">现价</div><div class="v">${r.current_price != null ? Number(r.current_price).toFixed(2) : "-"}</div></div>
-        <div class="kv"><div class="k">数据截至 → 预测窗口终点</div><div class="v" style="font-size:14px">${r.prediction_date || "-"} → ${r.target_date || "-"}</div></div>
+        <div class="kv"><div class="k">数据截至 → 预测日</div><div class="v" style="font-size:14px">${r.prediction_date || "-"} → ${r.target_date || "-"}</div></div>
         <div class="kv"><div class="k">支撑 / 阻力</div><div class="v" style="font-size:14px">${r.support ? Number(r.support).toFixed(2) : "-"} / ${r.resistance ? Number(r.resistance).toFixed(2) : "-"}</div></div>
         <div class="kv"><div class="k">模型准确率</div><div class="v">${fmtPct(r.model_accuracy)}</div></div>
       </div>
@@ -415,7 +414,7 @@ function renderBatch() {
   });
   // header sort feedback (arrows) so clicking is visibly responsive
   const labels = {stock_code:"代码", stock_name:"名称", direction:"方向",
-                  confidence:"置信度", current_price:"现价", target_date:"预测至"};
+                  confidence:"置信度", current_price:"现价", target_date:"预测日"};
   document.querySelectorAll("#batch-table th").forEach(th => {
     const key = th.dataset.sort;
     if (!key) return;

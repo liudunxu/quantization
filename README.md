@@ -1,6 +1,6 @@
 # 股票趋势筛选与市场风控系统（A股 / 港股 / 美股）
 
-基于最新收盘预测**未来数日**方向（不是当日），提供两个免费在线页面：
+开盘前基于最新收盘预测**当日**涨跌方向（可于今日开盘执行），提供两个免费在线页面：
 
 | 页面 | 地址 | 内容 |
 |------|------|------|
@@ -79,7 +79,10 @@ python scripts/build_report.py signals.json site/ market_regime.json
   描述性总结（不预测涨跌、不给买卖建议）。无 key / 无可用模型 / 调用失败都会跳过，不阻塞报告。
   `api.json` 的 `commentary` 字段同步提供。
 - **信号台账 + 实测命中率**：每日发出的观点追加进 `ledger/signal_opinions.jsonl`（工作流自动提交），
-  按 指标 × 5/10 日 后验命中率，样本 ≥30 才公布；页面因素旁与 `api.json.signal_stats` 展示。
+  按 指标 × 1/5/10 日 后验命中率，样本 ≥30 才公布；页面因素旁与 `api.json.signal_stats` 展示。
+- **昨日复盘**：同一趟开盘前的运行里，用昨日收盘结果给昨日发出的趋势方向打分
+  （`scripts/review.py`），页面顶部「昨日复盘」卡片 + `api.json.review`。
+  注意：命中率**未扣交易成本**；实测 1 日命中率约 52%，不足以单独作为买卖依据。
 - **JSON API（静态，无需服务器）**：`https://stock.zkwatcher.top/api.json`
   （旧地址 `https://liudunxu.github.io/quantization/api.json` 会 301 过去）。
   与页面同源同批数据，结构 `{generated, target, regime, results}`；`results` 即表格行，
@@ -93,7 +96,7 @@ python scripts/build_report.py signals.json site/ market_regime.json
 |------|--------|
 | `data_providers.priority` | 各市场数据源优先级（自动降级） |
 | `model.catboost` | iterations 500 / depth 5 / lr 0.02 / l2 7 / n_estimators 5 |
-| `model.training` | forward_days 5、threshold 0.01、composite 标签权重（0.15/0.15/0.10） |
+| `model.training` | forward_days 1、threshold 0.01、composite 标签权重（0.15/0.15/0.10） |
 | `model.strategy` | min_samples 30、confidence_threshold 0.30 |
 | `cache` | backend auto（设置 Upstash 环境变量则启用 Redis 混合缓存）、ttl_hours 24 |
 
