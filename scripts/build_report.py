@@ -10,6 +10,10 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from src.predictors.indicator_guide import IMPORTANCE_LABEL  # noqa: E402
+
 TEMPLATE = """<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -36,6 +40,15 @@ TEMPLATE = """<!DOCTYPE html>
   .DOWN {{ color:var(--down); font-weight:600; }}
   .NEUTRAL {{ color:var(--muted); }}
   .factors {{ font-size:12px; color:var(--muted); max-width:340px; }}
+  .f {{ margin:0 0 8px; }}
+  .f:last-child {{ margin-bottom:0; }}
+  .imp {{ display:inline-block; font-size:10px; padding:1px 5px; border-radius:4px;
+          margin-right:4px; color:#fff; }}
+  .imp3 {{ background:var(--accent); }}
+  .imp2 {{ background:rgba(74,158,255,.25); color:var(--accent); }}
+  .imp1 {{ background:rgba(139,152,165,.25); color:var(--muted); }}
+  .why {{ color:var(--muted); font-size:11px; margin-top:2px; line-height:1.5; }}
+  .legend {{ font-size:12px; color:var(--muted); margin:0 0 10px; line-height:2; }}
   footer {{ color:var(--muted); font-size:12px; text-align:center; margin:20px 0; }}
   footer a {{ color:var(--accent); }}
   .nav {{ display:flex; gap:8px; flex-wrap:wrap; margin:0 0 14px; }}
@@ -55,7 +68,7 @@ TEMPLATE = """<!DOCTYPE html>
     h1 {{ font-size:19px; }}
     th, td {{ padding:6px; font-size:13px; }}
     th {{ font-size:11px; }}
-    .factors {{ max-width:170px; font-size:11px; }}
+    .factors {{ max-width:220px; font-size:11px; }}
   }}
 </style>
 </head>
@@ -165,8 +178,18 @@ def build(rows, generated, target, regime=None):
             conf = r.get("confidence", 0)
             price = r.get("current_price")
             price_str = f"{price:.2f}" if price is not None else "-"
-            factors = "；".join((r.get("bullish_factors") or [])[:2]) if d == "UP" \
-                else "；".join((r.get("bearish_factors") or [])[:2])
+            det = (r.get("bullish_details") if d == "UP"
+                   else r.get("bearish_details")) or []
+            if det:
+                factors = "".join(
+                    f"<div class='f'><span class='imp imp{f.get('importance', 1)}'>"
+                    f"{IMPORTANCE_LABEL.get(f.get('importance'), '低')}</span>{f['text']}"
+                    f"<div class='why'>{f.get('why', '')}</div></div>"
+                    for f in det[:2]
+                )
+            else:
+                factors = "；".join((r.get("bullish_factors") or [])[:2]) if d == "UP" \
+                    else "；".join((r.get("bearish_factors") or [])[:2])
             code, name = r.get("stock_code", ""), r.get("stock_name", "")
             target = r.get("target_date", "")
             gap = r.get("trend_gap")
@@ -193,6 +216,10 @@ def build(rows, generated, target, regime=None):
                 f"<td class='factors'>{factors}</td></tr>"
             )
         table = (
+            "<div class='legend'>因素重要程度："
+            "<span class='imp imp3'>高</span>趋势/动量（实测比 ML 更准）　"
+            "<span class='imp imp2'>中</span>确认/风险类　"
+            "<span class='imp imp1'>低</span>震荡类（仅辅助，信号不稳）</div>"
             "<table><thead><tr>"
             "<th data-i='0'>代码</th><th data-i='1'>名称</th>"
             "<th data-i='2'>趋势MA50</th><th data-i='3'>20日动量</th>"

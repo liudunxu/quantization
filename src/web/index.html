@@ -74,6 +74,12 @@
   ul.factors { list-style: none; margin-top: 6px; }
   ul.factors li { font-size: 13px; padding: 3px 0; color: var(--text); }
   ul.factors li::before { content: "•"; margin-right: 6px; }
+  .imp { display: inline-block; font-size: 10px; padding: 1px 5px; border-radius: 4px;
+         margin-right: 6px; color: #fff; }
+  .imp3 { background: var(--accent); }
+  .imp2 { background: rgba(74,158,255,.25); color: var(--accent); }
+  .imp1 { background: rgba(139,152,165,.25); color: var(--muted); }
+  .why { color: var(--muted); font-size: 11px; margin: 2px 0 4px 14px; line-height: 1.5; }
   .bull li::before { color: var(--up); }
   .bear li::before { color: var(--down); }
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
@@ -291,7 +297,9 @@ function probRow(label, p, color) {
 
 function renderResult(r) {
   const dir = (r.direction || "NEUTRAL").toUpperCase();
-  const factors = (list, cls) => (list || []).slice(0, 6).map(f => `<li>${f}</li>`).join("");
+  const IMP = {3: "高", 2: "中", 1: "低"};
+  const factors = (list, det) => ((det && det.length) ? det : (list || []).map(t => ({text: t})))
+    .slice(0, 6).map(f => `<li>${f.importance ? `<span class="imp imp${f.importance}">${IMP[f.importance]}</span>` : ""}${f.text}${f.why ? `<div class="why">${f.why}</div>` : ""}</li>`).join("");
   $("#result").innerHTML = `
     <div class="card">
       <div class="row" style="justify-content:space-between">
@@ -332,9 +340,10 @@ function renderResult(r) {
         <div class="kv"><div class="k">ADX / 均线</div><div class="v" style="font-size:14px">${r.adx ? Number(r.adx).toFixed(0) : "-"} / ${r.ma_arrangement || "-"}</div></div>
       </div>
       <div class="grid">
-        <div><div class="section-title">看涨因素</div><ul class="factors bull">${factors(r.bullish_factors) || "<li>无</li>"}</ul></div>
-        <div><div class="section-title">看跌因素</div><ul class="factors bear">${factors(r.bearish_factors) || "<li>无</li>"}</ul></div>
+        <div><div class="section-title">看涨因素</div><ul class="factors bull">${factors(r.bullish_factors, r.bullish_details) || "<li>无</li>"}</ul></div>
+        <div><div class="section-title">看跌因素</div><ul class="factors bear">${factors(r.bearish_factors, r.bearish_details) || "<li>无</li>"}</ul></div>
       </div>
+      <div class="why" style="margin:8px 0 0">重要程度：高=趋势/动量（实测比 ML 更准）· 中=确认/风险类 · 低=震荡类（仅辅助，信号不稳）</div>
     </div>`;
   $("#result").classList.remove("hidden");
 }

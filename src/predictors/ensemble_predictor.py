@@ -933,9 +933,11 @@ class EnsemblePredictor:
         bullish_factors = []
         bearish_factors = []
 
-        # 从技术分析获取因素
+        # 从技术分析获取因素（details 附带指标重要程度与解释，供页面/API 展示）
         bullish_factors.extend(technical_result.get("bullish_factors", []))
         bearish_factors.extend(technical_result.get("bearish_factors", []))
+        bullish_details = list(technical_result.get("bullish_details", []))
+        bearish_details = list(technical_result.get("bearish_details", []))
 
         # 从动量分析获取因素
         if momentum_result["direction"] == "UP":
@@ -1009,6 +1011,8 @@ class EnsemblePredictor:
             "bearish_count": technical_result.get("bearish_count", 0),
             "bullish_factors": bullish_factors[:8],  # 最多8个看涨因素
             "bearish_factors": bearish_factors[:8],  # 最多8个看跌因素
+            "bullish_details": bullish_details[:8],
+            "bearish_details": bearish_details[:8],
             "momentum_5": momentum_result.get("momentum_5", 0),
             "momentum_10": momentum_result.get("momentum_10", 0),
             "sentiment_score": sentiment_result.get("score", 0) if sentiment_result else 0,
@@ -1109,4 +1113,6 @@ class EnsemblePredictor:
             "technical_direction": "NEUTRAL",
             "bullish_factors": ["数据不足，无法生成有效信号"],
             "bearish_factors": [],
+            "bullish_details": [],
+            "bearish_details": [],
         }

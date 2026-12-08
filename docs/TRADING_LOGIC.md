@@ -117,6 +117,9 @@ flowchart LR
 - 训练/评估切分带 **purge**（剔除 forward_days 前视行）；评估按预测期收益打分。
 - 预测缓存 24h（含参数键）；`scan --slow` 真正重训。
 - 输出附带趋势信号 `trend_ma50` / `trend_gap` / `momentum_20d` 与预测窗口终点 `target_date`。
+- 技术因素附带 `bullish_details` / `bearish_details`：指标名、重要程度（高/中/低）、一句话
+  「为什么看这个指标」，每日页与 `api.json` 同源展示。分级是启发式（趋势/动量 > 确认/风险 >
+  震荡类，依据 §8），**不是逐指标回测**；定义在 `src/predictors/indicator_guide.py`。
 
 ---
 

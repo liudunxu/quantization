@@ -78,7 +78,8 @@ python scripts/build_report.py signals.json site/ market_regime.json
 - **JSON API（静态，无需服务器）**：`https://stock.zkwatcher.top/api.json`
   （旧地址 `https://liudunxu.github.io/quantization/api.json` 会 301 过去）。
   与页面同源同批数据，结构 `{generated, target, regime, results}`；`results` 即表格行，
-  `regime.markets` 即横幅。Pages 返回 `Access-Control-Allow-Origin: *`，浏览器可跨域直接读。
+  `regime.markets` 即横幅。每行含 `bullish_details` / `bearish_details`
+  （指标名 + 重要程度 高/中/低 + 一句话解释），方便非专业用户与其他应用直接使用。Pages 返回 `Access-Control-Allow-Origin: *`，浏览器可跨域直接读。
   每个交易日更新一次，适合其他应用按日拉取；要实时单股预测请用上面的 Render API。
 
 ## 配置（`configs/config.yaml`）

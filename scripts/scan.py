@@ -141,6 +141,8 @@ def scan_stocks(
                 "momentum_signal": pred.get("momentum_signal", "NEUTRAL"),
                 "bullish_factors": pred.get("bullish_factors", []),
                 "bearish_factors": pred.get("bearish_factors", []),
+                "bullish_details": pred.get("bullish_details", []),
+                "bearish_details": pred.get("bearish_details", []),
                 "trend_ma50": pred.get("trend_ma50", ""),
                 "trend_gap": pred.get("trend_gap"),
                 "momentum_20d": pred.get("momentum_20d"),
