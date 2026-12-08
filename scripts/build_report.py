@@ -193,6 +193,19 @@ def load_rows(src):
     return [r for r in rows if isinstance(r, dict) and "error" not in r]
 
 
+def hit_rate_str(signal_stats, key):
+    """Measured 5-day hit rate for an indicator; counts only below the sample gate."""
+    entry = ((signal_stats or {}).get("indicators") or {}).get(key or "")
+    h5 = (entry or {}).get("h5") or {}
+    n = h5.get("n", 0)
+    if not n:
+        return ""
+    rate = h5.get("hit_rate")
+    if rate is None:
+        return f"<div class='why'>实测样本 {n}（不足 30，暂不给命中率）</div>"
+    return f"<div class='why'>实测 5 日命中率 {rate:.0%}（n={n}）</div>"
+
+
 def commentary_card(c):
     if not c or not c.get("text"):
         return ""
@@ -206,7 +219,7 @@ def commentary_card(c):
     )
 
 
-def build(rows, generated, target, regime=None, commentary=None):
+def build(rows, generated, target, regime=None, commentary=None, signal_stats=None):
     if not rows:
         table = '<p style="color:var(--muted)">今日无信号（扫描失败或全部为中性）。</p>'
     else:
@@ -224,6 +237,7 @@ def build(rows, generated, target, regime=None, commentary=None):
                 factors = "".join(
                     f"<div class='f'><span class='imp imp{f.get('importance', 1)}'>"
                     f"{IMPORTANCE_LABEL.get(f.get('importance'), '低')}</span>{f['text']}"
+                    f"{hit_rate_str(signal_stats, f.get('key'))}"
                     f"<div class='why'>{f.get('why', '')}</div></div>"
                     for f in det[:2]
                 )
@@ -263,6 +277,8 @@ def build(rows, generated, target, regime=None, commentary=None):
             "<div class='legend'>个股方向以<b>趋势（价格 vs MA50）</b>为主：实测 5 日命中率约 52%，"
             "仅略高于随机；<b>ML 方向约 50%</b>（≈抛硬币），信号一致或高置信筛选也未能稳定提高命中率，"
             "故仅作参考。请勿把「置信度」当作上涨概率。</div>"
+            "<div class='legend'>「实测 5 日命中率」= 该指标历史信号方向与未来 5 日涨跌一致的比例，"
+            "来自持久化信号台账（样本 ≥30 才显示命中率）。</div>"
             "<table><thead><tr>"
             "<th data-i='0'>代码</th><th data-i='1'>名称</th>"
             "<th data-i='2'>趋势方向（vs MA50）</th><th data-i='3'>20日动量</th>"
@@ -301,15 +317,21 @@ def main():
             commentary = json.loads(Path(sys.argv[4]).read_text(encoding="utf-8"))
         except Exception as e:
             print(f"warning: could not read commentary ({e})", file=sys.stderr)
+    signal_stats = None
+    if len(sys.argv) >= 6:
+        try:
+            signal_stats = json.loads(Path(sys.argv[5]).read_text(encoding="utf-8"))
+        except Exception as e:
+            print(f"warning: could not read signal stats ({e})", file=sys.stderr)
     (out_dir / "index.html").write_text(
-        build(rows, generated, target, regime, commentary), encoding="utf-8"
+        build(rows, generated, target, regime, commentary, signal_stats), encoding="utf-8"
     )
     # Machine-readable twin of the page. Pages sends Access-Control-Allow-Origin: *,
     # so other apps (including browser JS) can GET this cross-origin.
     (out_dir / "api.json").write_text(
         json.dumps({"generated": generated, "target": target,
                     "regime": regime, "commentary": commentary,
-                    "results": rows}, ensure_ascii=False),
+                    "signal_stats": signal_stats, "results": rows}, ensure_ascii=False),
         encoding="utf-8",
     )
     print(f"Report written: {out_dir / 'index.html'} ({len(rows)} signals) + api.json")

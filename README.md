@@ -78,6 +78,8 @@ python scripts/build_report.py signals.json site/ market_regime.json
 - **AI 市场点评（可选）**：每次运行自动从 OpenRouter 免费模型里挑一个能用的，对当日信号做一段
   描述性总结（不预测涨跌、不给买卖建议）。无 key / 无可用模型 / 调用失败都会跳过，不阻塞报告。
   `api.json` 的 `commentary` 字段同步提供。
+- **信号台账 + 实测命中率**：每日发出的观点追加进 `ledger/signal_opinions.jsonl`（工作流自动提交），
+  按 指标 × 5/10 日 后验命中率，样本 ≥30 才公布；页面因素旁与 `api.json.signal_stats` 展示。
 - **JSON API（静态，无需服务器）**：`https://stock.zkwatcher.top/api.json`
   （旧地址 `https://liudunxu.github.io/quantization/api.json` 会 301 过去）。
   与页面同源同批数据，结构 `{generated, target, regime, results}`；`results` 即表格行，
