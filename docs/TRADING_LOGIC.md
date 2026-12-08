@@ -142,6 +142,9 @@ flowchart LR
 - `regime`（多头/空头）仍只看 gap50 的正负；MA100 / MA200 作辅助确认（展示"几根均线上方"）。
 - 每日信号页顶部横幅展示；交互应用经 `/market-regime` API 展示
   （缓存 1h、启动预热、并发去重）。
+- **AI 市场点评**（`scripts/llm_commentary.py`，可选）：每次运行用 `pick_free_model.py` 自动挑一个
+  可用的 OpenRouter 免费模型，对当日信号做描述性总结。**不预测涨跌、不给买卖建议**，页面标注
+  「AI 生成，仅供阅读」。无 key / 无可用模型 / 调用失败一律跳过，不阻塞报告；`api.json.commentary` 同步提供。
 
 ---
 

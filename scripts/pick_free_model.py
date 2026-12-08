@@ -49,7 +49,7 @@ def rank(models):
     return sorted(models, key=score)
 
 
-def probe(model_id, key, timeout=45):
+def probe(model_id, key, timeout=30):
     body = json.dumps({"model": model_id, "max_tokens": 16,
                        "messages": [{"role": "user", "content": "只回复 OK"}]}).encode()
     req = urllib.request.Request(
@@ -78,7 +78,7 @@ def main():
         print("no free model available", file=sys.stderr)
         return 2
     print(f"{len(models)} free models; probing top candidates...", file=sys.stderr)
-    for m in models[:8]:
+    for m in models[:4]:  # bounded: worst case ~2 min, never stalls the daily run
         if probe(m["id"], key):
             print(m["id"])
             env = os.environ.get("GITHUB_ENV")

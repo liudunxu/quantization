@@ -65,8 +65,21 @@ jobs:
       - name: Market regime (basket trend -> suggested exposure)
         run: python scripts/market_regime.py --max-stocks 60 --out market_regime.json
         continue-on-error: true
+      # Optional: an LLM reads the day's signals and writes a short commentary.
+      # Every failure path (no key, no free model, API error) is a no-op, so the
+      # report is never blocked by it.
+      - name: AI market commentary (optional)
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          MODEL=$(python scripts/pick_free_model.py) || true
+          if [ -n "$MODEL" ]; then
+            OPENROUTER_MODEL="$MODEL" python scripts/llm_commentary.py \
+              --signals signals.json --regime market_regime.json --out commentary.json || true
+          fi
+        continue-on-error: true
       - name: Build static report
-        run: python scripts/build_report.py signals.json site/ market_regime.json
+        run: python scripts/build_report.py signals.json site/ market_regime.json commentary.json
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site/

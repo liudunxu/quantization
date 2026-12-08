@@ -5,6 +5,7 @@ Used by the GitHub Actions daily workflow to publish GitHub Pages.
 Usage: python scripts/build_report.py signals.json output_dir/
 """
 
+import html
 import json
 import sys
 from datetime import datetime, timedelta, timezone
@@ -82,6 +83,7 @@ TEMPLATE = """<!DOCTYPE html>
     <a href="https://quantization.onrender.com/">交互应用 · 单股预测 / 批量扫描</a>
   </nav>
   {regime}
+  {commentary}
   <div class="card">
     {table}
   </div>
@@ -171,7 +173,40 @@ def regime_banner(regime):
     )
 
 
-def build(rows, generated, target, regime=None):
+def load_rows(src):
+    """Parse scan output; tolerate stray library prints around the JSON array."""
+    try:
+        text = Path(src).read_text(encoding="utf-8")
+        try:
+            rows = json.loads(text)
+        except json.JSONDecodeError:
+            start, end = text.find("["), text.rfind("]")
+            if start == -1 or end <= start:
+                raise
+            rows = json.loads(text[start:end + 1])
+            print("warning: extracted JSON from noisy output", file=sys.stderr)
+        if isinstance(rows, dict):
+            rows = rows.get("results", [])
+    except Exception as e:
+        print(f"warning: could not read signals ({e})", file=sys.stderr)
+        rows = []
+    return [r for r in rows if isinstance(r, dict) and "error" not in r]
+
+
+def commentary_card(c):
+    if not c or not c.get("text"):
+        return ""
+    model = html.escape(str(c.get("model", "")))
+    text = html.escape(str(c["text"])).replace("\n", "<br>")
+    return (
+        "<div class='card' style='margin-bottom:16px'>"
+        "<div style='font-size:13px;color:var(--muted);margin-bottom:8px'>"
+        f"AI 市场点评 · 模型 {model} · AI 生成，仅供阅读，不构成投资建议</div>"
+        f"<div style='font-size:14px;line-height:1.7'>{text}</div></div>"
+    )
+
+
+def build(rows, generated, target, regime=None, commentary=None):
     if not rows:
         table = '<p style="color:var(--muted)">今日无信号（扫描失败或全部为中性）。</p>'
     else:
@@ -238,7 +273,8 @@ def build(rows, generated, target, regime=None):
         )
     return TEMPLATE.format(date=generated[:10], generated=generated,
                            target=target or "-", table=table,
-                           regime=regime_banner(regime))
+                           regime=regime_banner(regime),
+                           commentary=commentary_card(commentary))
 
 
 def main():
@@ -246,23 +282,7 @@ def main():
         print("Usage: build_report.py signals.json output_dir/")
         sys.exit(1)
     src, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
-    try:
-        text = src.read_text(encoding="utf-8")
-        try:
-            rows = json.loads(text)
-        except json.JSONDecodeError:
-            # Tolerate stray library prints around the JSON array
-            start, end = text.find("["), text.rfind("]")
-            if start == -1 or end <= start:
-                raise
-            rows = json.loads(text[start:end + 1])
-            print("warning: extracted JSON from noisy output", file=sys.stderr)
-        if isinstance(rows, dict):
-            rows = rows.get("results", [])
-    except Exception as e:
-        print(f"warning: could not read signals ({e})", file=sys.stderr)
-        rows = []
-    rows = [r for r in rows if isinstance(r, dict) and "error" not in r]
+    rows = load_rows(src)
 
     cst = timezone(timedelta(hours=8))
     generated = datetime.now(cst).strftime("%Y-%m-%d %H:%M")
@@ -275,14 +295,21 @@ def main():
             regime = json.loads(Path(sys.argv[3]).read_text(encoding="utf-8"))
         except Exception as e:
             print(f"warning: could not read regime ({e})", file=sys.stderr)
+    commentary = None
+    if len(sys.argv) >= 5:
+        try:
+            commentary = json.loads(Path(sys.argv[4]).read_text(encoding="utf-8"))
+        except Exception as e:
+            print(f"warning: could not read commentary ({e})", file=sys.stderr)
     (out_dir / "index.html").write_text(
-        build(rows, generated, target, regime), encoding="utf-8"
+        build(rows, generated, target, regime, commentary), encoding="utf-8"
     )
     # Machine-readable twin of the page. Pages sends Access-Control-Allow-Origin: *,
     # so other apps (including browser JS) can GET this cross-origin.
     (out_dir / "api.json").write_text(
         json.dumps({"generated": generated, "target": target,
-                    "regime": regime, "results": rows}, ensure_ascii=False),
+                    "regime": regime, "commentary": commentary,
+                    "results": rows}, ensure_ascii=False),
         encoding="utf-8",
     )
     print(f"Report written: {out_dir / 'index.html'} ({len(rows)} signals) + api.json")

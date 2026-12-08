@@ -75,6 +75,9 @@ python scripts/build_report.py signals.json site/ market_regime.json
 - 手动触发：`gh workflow run daily-signals.yml`
 - 页面顶部：**市场状态 + 建议仓位**（组合趋势风控，实测最稳优势）
 - 表格：按**趋势 MA50 强度**降序（实测对单股方向比 ML 更准），含 20 日动量、ML 方向/置信度
+- **AI 市场点评（可选）**：每次运行自动从 OpenRouter 免费模型里挑一个能用的，对当日信号做一段
+  描述性总结（不预测涨跌、不给买卖建议）。无 key / 无可用模型 / 调用失败都会跳过，不阻塞报告。
+  `api.json` 的 `commentary` 字段同步提供。
 - **JSON API（静态，无需服务器）**：`https://stock.zkwatcher.top/api.json`
   （旧地址 `https://liudunxu.github.io/quantization/api.json` 会 301 过去）。
   与页面同源同批数据，结构 `{generated, target, regime, results}`；`results` 即表格行，
