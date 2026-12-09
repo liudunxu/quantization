@@ -26,33 +26,37 @@ import pandas as pd  # noqa: E402
 from src.data_providers import fetch_stock_data  # noqa: E402
 
 PROXIES = ("510300.SH", "510500.SH", "159915.SZ")
-# first days of major CN holidays (approx); pre-holiday window = 3 sessions before
-HOLIDAYS = pd.to_datetime([
-    "2022-01-31", "2022-04-03", "2022-04-30", "2022-06-03", "2022-09-10", "2022-10-01",
-    "2023-01-21", "2023-04-05", "2023-04-29", "2023-06-22", "2023-09-29", "2023-10-01",
-    "2024-02-10", "2024-04-04", "2024-05-01", "2024-06-10", "2024-09-15", "2024-10-01",
-    "2025-01-28", "2025-04-04", "2025-05-01", "2025-05-31", "2025-10-01", "2025-10-06",
-    "2026-02-17", "2026-04-05", "2026-05-01", "2026-06-19", "2026-09-25", "2026-10-01",
-    "2027-02-06", "2027-04-05", "2027-05-01", "2027-06-09", "2027-09-15", "2027-10-01",
-])
-CAVEAT = ("日历异象会随时间衰减，样本为单只宽基 ETF 的历史交易日；"
+PRE_HOLIDAY_GAP_DAYS = 4  # >=4 calendar days to the next session = long holiday
+CAVEAT = ("日历异象会随时间衰减，样本为 3 只宽基 ETF 的历史交易日；"
           "仅作仓位倾斜参考，不构成投资建议。")
 
 
-def flags(idx):
-    # calendar math, not series position: the last row of an incomplete month is
-    # NOT month-end, and a holiday beyond the series must not mark the tail
-    nxt = idx + pd.tseries.offsets.BDay(1)
-    prv = idx - pd.tseries.offsets.BDay(1)
-    is_last = pd.Series(idx.month != nxt.month, index=idx)
-    is_first = pd.Series(idx.month != prv.month, index=idx)
-    pre = pd.Series(False, index=idx)
-    for h in HOLIDAYS:
-        p = idx.searchsorted(h)
-        if p >= len(idx):
-            continue  # holiday not reached yet in this series
-        for k in range(max(0, p - 3), p):
-            pre.iloc[k] = True
+def trading_calendar():
+    """Real CN trading calendar; falls back to business days if akshare fails."""
+    try:
+        import akshare as ak
+        df = ak.calendar_trade_date_hist_sina()
+        return pd.DatetimeIndex(sorted(pd.to_datetime(df["trade_date"])))
+    except Exception as e:
+        print(f"calendar: akshare calendar failed ({str(e)[:40]}), using business days",
+              file=sys.stderr)
+        return pd.bdate_range("2015-01-01", pd.Timestamp.today() + pd.Timedelta(days=400))
+
+
+def build_flags(cal):
+    """month-end / month-start / pre-long-holiday flags from the trading calendar."""
+    cal = pd.DatetimeIndex(sorted(cal))
+    is_last = pd.Series(False, index=cal)
+    is_first = pd.Series(False, index=cal)
+    pre = pd.Series(False, index=cal)
+    for i in range(len(cal) - 1):
+        if cal[i].month != cal[i + 1].month:
+            is_last.iloc[i] = True
+        if i > 0 and cal[i].month != cal[i - 1].month:
+            is_first.iloc[i] = True
+        if (cal[i + 1] - cal[i]).days >= PRE_HOLIDAY_GAP_DAYS:
+            for k in range(max(0, i - 2), i + 1):
+                pre.iloc[k] = True
     return is_last, is_first, pre
 
 
@@ -64,17 +68,15 @@ def main():
 
     cst = timezone(timedelta(hours=8))
     today = pd.Timestamp(datetime.now(cst).date())
+    cal = trading_calendar()
+    is_last, is_first, pre = build_flags(cal)
     payload = {"generated": datetime.now(cst).strftime("%Y-%m-%d %H:%M"),
                "caveat": CAVEAT, "today": {}}
-    # today's flags from calendar math (works pre-open, before today's bar exists)
-    cal = pd.bdate_range(today - pd.tseries.offsets.BDay(5),
-                         today + pd.tseries.offsets.BDay(5))
-    tl, tf, tp = flags(cal)
-    payload["today"] = {"date": str(today.date()),
-                        "month_end": bool(tl.get(today, False)),
-                        "month_start": bool(tf.get(today, False)),
-                        "pre_holiday": bool(tp.get(today, False))}
-    # pooled stats across broad ETFs so the sample is not a single instrument
+    ref = today if today in cal else cal[cal.searchsorted(today)]
+    payload["today"] = {"date": str(ref.date()),
+                        "month_end": bool(is_last.get(ref, False)),
+                        "month_start": bool(is_first.get(ref, False)),
+                        "pre_holiday": bool(pre.get(ref, False))}
     pooled = []
     for code in PROXIES:
         try:
@@ -84,13 +86,14 @@ def main():
             d = df.set_index(pd.to_datetime(df["date"]))["close"].astype(float)
             d = d[~d.index.duplicated(keep="last")].sort_index()
             fwd = d.shift(-1) / d - 1
-            il, iff, ip = flags(d.index)
+            il = is_last.reindex(d.index).fillna(False)
+            iff = is_first.reindex(d.index).fillna(False)
+            ip = pre.reindex(d.index).fillna(False)
             trend = d > d.rolling(50).mean()
             m = fwd.notna() & (fwd != 0)
             for name, sel in (("month_end", il), ("month_start", iff),
                               ("pre_holiday", ip), ("pre_holiday_uptrend", ip & trend)):
-                r = fwd[m & sel]
-                pooled += [(name, float(x)) for x in r]
+                pooled += [(name, float(x)) for x in fwd[m & sel]]
         except Exception as e:
             print(f"calendar: {code} failed: {str(e)[:50]}", file=sys.stderr)
     stats = {}
