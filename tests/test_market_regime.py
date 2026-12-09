@@ -52,6 +52,27 @@ class TestBasketRegime(unittest.TestCase):
         self.assertAlmostEqual(reg["basket"], (a_norm + 2.0 + 2.0) / 3, places=6)
 
 
+class TestSpikeFloor(unittest.TestCase):
+    def _df(self, spike):
+        v = [100.0] * 30
+        if spike:
+            v[-1] = 300.0
+        return pd.DataFrame({"date": pd.bdate_range("2026-01-01", periods=30),
+                             "close": [10.0] * 30, "volume": v})
+
+    def test_detects_spike(self):
+        import scripts.market_regime as mr
+        mr.fetch_stock_data = lambda code, days: self._df(spike=(code == "510300.SH"))
+        self.assertEqual(mr.etf_volume_spike(), ["510300.SH"])
+
+    def test_no_spike_or_failure_returns_empty(self):
+        import scripts.market_regime as mr
+        mr.fetch_stock_data = lambda code, days: self._df(spike=False)
+        self.assertEqual(mr.etf_volume_spike(), [])
+        mr.fetch_stock_data = lambda code, days: None
+        self.assertEqual(mr.etf_volume_spike(), [])
+
+
 class TestSuggestedExposure(unittest.TestCase):
     def test_vol_targeting_only_scales_down(self):
         # full trend signal, calm market -> unchanged

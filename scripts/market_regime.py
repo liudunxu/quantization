@@ -104,6 +104,31 @@ def basket_regime(dfs):
     return out
 
 
+ETF_VOLUME = ("510300.SH", "510500.SH", "159915.SZ")
+
+
+def etf_volume_spike(days=120, threshold=2.0):
+    """Major equity ETFs trading >2x their 20-day average volume (A-share tilt).
+
+    Measured: on such days the next session rises ~61% of the time and holding
+    the basket on spike days only beats both buy&hold and the trend rule
+    (docs §8). Returns the triggering codes; empty list on any fetch failure.
+    """
+    hit = []
+    for code in ETF_VOLUME:
+        try:
+            df = fetch_stock_data(code, days=days)
+            if df is None or len(df) < 30:
+                continue
+            v = df["volume"].astype(float)
+            vr = v / v.rolling(20).mean()
+            if len(vr) and vr.iloc[-1] > threshold:
+                hit.append(code)
+        except Exception:
+            continue
+    return hit
+
+
 def compute_market_regime(codes=None, days=400, max_stocks=60):
     """Compute per-market basket regime + suggested exposure (importable)."""
     from scripts.scan import load_watchlist
@@ -129,6 +154,12 @@ def compute_market_regime(codes=None, days=400, max_stocks=60):
             continue
         reg = basket_regime(dfs)
         if reg:
+            if g == "A股":
+                hit = etf_volume_spike()
+                reg["spike_etfs"] = hit
+                reg["spike_today"] = bool(hit)
+                if hit:  # volume spike overrides the trend call to full exposure
+                    reg["suggested_exposure"] = 1.0
             result["markets"][g] = reg
     return result
 
@@ -145,9 +176,11 @@ def main():
     result = compute_market_regime(codes=codes, days=args.days, max_stocks=args.max_stocks)
     for g, reg in result["markets"].items():
         scaled = reg["suggested_exposure"] < reg["trend_exposure"]
+        spike = reg.get("spike_today")
         print(f"{g}: {reg['regime']} (MA50 {reg.get('ma50')}, "
               f"gap {reg.get('gap50', 0):+.1%}) -> 建议仓位 {reg['suggested_exposure']:.0%} "
-              f"[波动率 {reg.get('vol20') or 0:.0%}"
+              + ("[ETF放量日，覆盖为满仓] " if spike else "")
+              + f"[波动率 {reg.get('vol20') or 0:.0%}"
               + (f", 趋势仓位 {reg['trend_exposure']:.0%} 已按波动率下调" if scaled else "")
               + f", {reg['trend_strength']}/3 均线上方, "
               f"有效 {reg.get('contributing', reg['n'])}/{reg['n']} 只]")

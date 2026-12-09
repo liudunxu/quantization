@@ -169,8 +169,9 @@ def regime_banner(regime):
         vol = m.get("vol20")
         vol_str = f" · 波动率 {vol:.0%}" if vol is not None else ""
         scaled = f"（趋势 {trend_exp:.0%} × 波动率下调）" if trend_exp > exp else ""
+        spike = " · <b>ETF放量日，覆盖为满仓</b>" if m.get("spike_today") else ""
         parts.append(
-            f"<span class='{cls}'>{g} {'多头' if bull else '空头'} · 建议仓位 {exp:.0%}{scaled}</span>"
+            f"<span class='{cls}'>{g} {'多头' if bull else '空头'} · 建议仓位 {exp:.0%}{scaled}{spike}</span>"
             f"<span style='color:var(--muted)'>（{gap_str} · {m.get('trend_strength', 0)}/3 均线上方{vol_str}）</span>"
         )
     return (
