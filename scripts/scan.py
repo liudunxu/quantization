@@ -21,6 +21,7 @@ Usage:
 import argparse
 import json
 import logging
+import os
 import sys
 from datetime import date
 from pathlib import Path
@@ -148,6 +149,18 @@ def scan_stocks(
                 "momentum_20d": pred.get("momentum_20d"),
             }
             results.append(result)
+            if os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_KEY") \
+                    and result["prediction_date"]:
+                try:
+                    from src.data_providers.supabase_store import upsert_rows
+                    upsert_rows("predictions", [{
+                        "date": result["prediction_date"], "code": code,
+                        "direction": pred_direction, "confidence": confidence,
+                        "rule": pred.get("strategy_rule") or pred.get("trend_ma50"),
+                        "rule_hit_rate": pred.get("rule_hit_rate"),
+                    }])
+                except Exception as e:
+                    logger.debug(f"supabase prediction upsert failed: {e}")
 
         except Exception as e:
             logger.warning(f"  {code} failed: {e}")

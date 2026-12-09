@@ -50,6 +50,18 @@ def get_bars(code, since=None):
     return df.sort_values("date").reset_index(drop=True)
 
 
+def get_rows(table, query=""):
+    rows = _req("GET", f"{table}{query}")
+    return rows or []
+
+
+def upsert_rows(table, rows):
+    if not rows:
+        return 0
+    _req("POST", table, rows)
+    return len(rows)
+
+
 def latest_date(code):
     df = _req("GET", f"{TABLE}?code=eq.{code}&select=date&order=date.desc&limit=1")
     return pd.to_datetime(df[0]["date"]) if df else None

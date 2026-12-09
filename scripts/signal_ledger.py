@@ -20,6 +20,7 @@ once it has >= MIN_SAMPLES evaluated opinions; otherwise only the count is shown
 
 import argparse
 import json
+import os
 import sys
 import warnings
 from datetime import datetime, timedelta, timezone
@@ -40,7 +41,14 @@ MIN_SAMPLES = 30
 WARMUP = 60
 
 
+def _use_supabase():
+    return bool(os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_KEY"))
+
+
 def load_opinions(path=LEDGER):
+    if _use_supabase():
+        from src.data_providers.supabase_store import get_rows
+        return get_rows("opinions", "?order=date.asc")
     if not Path(path).exists():
         return []
     out = []
@@ -59,6 +67,9 @@ def append_opinions(records, path=LEDGER):
     seen = {(o["date"], o["code"], o["indicator"]) for o in load_opinions(path)}
     new = [r for r in records
            if (r["date"], r["code"], r["indicator"]) not in seen]
+    if new and _use_supabase():
+        from src.data_providers.supabase_store import upsert_rows
+        return upsert_rows("opinions", new)
     if new:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         with open(path, "a", encoding="utf-8") as f:

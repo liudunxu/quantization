@@ -120,5 +120,17 @@ class TestReview(unittest.TestCase):
         self.assertIsNone(build_review([], {}))
 
 
+class TestSupabaseBackend(unittest.TestCase):
+    def test_ledger_uses_supabase_when_configured(self):
+        from scripts import signal_ledger as sl
+        rec = {"date": "2026-12-08", "code": "X", "indicator": "ma", "direction": 1}
+        with mock.patch.object(sl, "_use_supabase", return_value=True), \
+             mock.patch("src.data_providers.supabase_store.get_rows", return_value=[rec]), \
+             mock.patch("src.data_providers.supabase_store.upsert_rows", return_value=1) as up:
+            self.assertEqual(sl.append_opinions([rec]), 0)  # deduped against stored
+            self.assertEqual(sl.append_opinions([dict(rec, indicator="rsi")]), 1)
+            self.assertTrue(up.called)
+
+
 if __name__ == "__main__":
     unittest.main()
