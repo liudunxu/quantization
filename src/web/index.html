@@ -260,7 +260,7 @@ async function loadRegime() {
     }
   } catch {}
 }
-loadRegime();
+// loadRegime();  // per-stock view: exposure strip hidden (api.json still exposes it)
 $("#btn-reset-list").addEventListener("click", () => {
   if (WATCHLIST.length) $("#batch-codes").value = WATCHLIST.map(s => s.code).join(", ");
 });

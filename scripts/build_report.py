@@ -156,33 +156,6 @@ def dir_text(d):
     )
 
 
-def regime_banner(regime):
-    if not regime or not regime.get("markets"):
-        return ""
-    parts = []
-    for g, m in regime["markets"].items():
-        bull = m.get("regime") == "bull"
-        cls = "UP" if bull else "DOWN"
-        exp = m.get("suggested_exposure", 0)
-        trend_exp = m.get("trend_exposure", exp)
-        gap = m.get("gap50")
-        gap_str = f"MA50 {gap:+.1%}" if gap is not None else "MA50 n/a"
-        vol = m.get("vol20")
-        vol_str = f" · 波动率 {vol:.0%}" if vol is not None else ""
-        scaled = f"（趋势 {trend_exp:.0%} × 波动率下调）" if trend_exp > exp else ""
-        spike = " · <b>ETF放量日，覆盖为满仓</b>" if m.get("spike_today") else ""
-        parts.append(
-            f"<span class='{cls}'>{g} {'多头' if bull else '空头'} · 建议仓位 {exp:.0%}{scaled}{spike}</span>"
-            f"<span style='color:var(--muted)'>（{gap_str} · {m.get('trend_strength', 0)}/3 均线上方{vol_str}）</span>"
-        )
-    return (
-        "<div class='card' style='margin-bottom:16px;padding:10px 14px;font-size:13px'>"
-        "<span style='color:var(--muted)'>组合层面风控（非个股信号）· </span>"
-        + " ｜ ".join(parts)
-        + "</div>"
-    )
-
-
 def load_rows(src):
     """Parse scan output; tolerate stray library prints around the JSON array."""
     try:
@@ -204,7 +177,7 @@ def load_rows(src):
 
 
 def importance_tier(signal_stats, key, fallback):
-    """Measured 5-day hit rate decides the tier once there are >=30 samples.
+    """Measured 1-day hit rate decides the tier once there are >=30 samples.
 
     >=55% high, 50-55% mid, <50% low. Below the sample gate, fall back to the
     heuristic in indicator_guide (and the caller marks it as such).
@@ -335,6 +308,28 @@ def review_card(payload):
     )
 
 
+def high_prob_day_note(etf_volume, calendar):
+    """Days whose measured conditional hit rate exceeds 55% (market-level tilt).
+
+    These are the only conditions in the project that measured above coin-flip
+    for next-day direction; flagging them is the honest way to raise usable
+    accuracy rather than adding more indicators.
+    """
+    tags = []
+    for r in (etf_volume or {}).get("rows", []):
+        if r.get("triggered_today"):
+            tags.append(f"{r['name']}放量日（次日上涨 {r['p_up']:.0%}）")
+    t = (calendar or {}).get("today") or {}
+    if t.get("month_end"):
+        tags.append("月末最后交易日（历史偏涨）")
+    if t.get("pre_holiday"):
+        tags.append("节前窗口（历史偏涨）")
+    if not tags:
+        return ""
+    return ("<div class='legend'>高胜率日提示：" + "、".join(tags) +
+            "。这些窗口实测次日上涨概率 >55%，其余日子方向信号仅 ~52%，宜降低操作频率。</div>")
+
+
 def commentary_card(c):
     if not c or not c.get("text"):
         return ""
@@ -427,8 +422,8 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
         )
     return TEMPLATE.format(date=generated[:10], generated=generated,
                            target=target or "-", table=table,
-                           regime=regime_banner(regime),
-                           commentary=commentary_card(commentary),
+                           regime="",  # per-stock page: hide the exposure strip
+                           commentary=commentary_card(commentary) + high_prob_day_note(etf_volume, calendar),
                            review=review_card(review),
                            hk_gap=hk_gap_card(hk_gap),
                            etf_volume=etf_volume_card(etf_volume),
