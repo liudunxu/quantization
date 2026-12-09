@@ -115,13 +115,7 @@ class StockDataFetcher:
 
     def _get_market(self, stock_code: str) -> str:
         """Determine market from stock code."""
-        code_upper = stock_code.upper()
-        if code_upper.endswith(".SH") or code_upper.endswith(".SZ"):
-            return "a_share"
-        elif code_upper.endswith(".HK"):
-            return "hk"
-        else:
-            return "us"
+        return _market_of(stock_code)
 
     def _get_provider_by_name(self, name: str) -> Optional[BaseDataProvider]:
         """Get provider instance by name."""
@@ -138,7 +132,8 @@ class StockDataFetcher:
         return None
 
     def fetch(
-        self, stock_code: str, days: int = 120, providers: Optional[List[str]] = None
+        self, stock_code: str, days: int = 120, providers: Optional[List[str]] = None,
+        as_of: Optional[str] = None,
     ) -> pd.DataFrame:
         """Fetch stock data with automatic provider fallback.
 
@@ -153,6 +148,9 @@ class StockDataFetcher:
         """
         tried_providers = []
         market = self._get_market(stock_code)
+        best = None  # (last_date, df, provider) — freshest seen, used if none is current
+        if as_of is None and market in ("a_share", "hk"):
+            as_of = reference_date(stock_code)
 
         # Get provider order for this market
         if providers:
@@ -202,10 +200,19 @@ class StockDataFetcher:
                 executor.shutdown(wait=False)
 
             if not df.empty:
-                logger.info(
-                    f"[StockDataFetcher] Success with {provider.name} ({len(df)} rows)"
+                last = pd.to_datetime(df["date"].iloc[-1]).normalize()
+                if best is None or last > best[0]:
+                    best = (last, df, provider.name)
+                if as_of is None or last >= pd.Timestamp(as_of):
+                    logger.info(
+                        f"[StockDataFetcher] Success with {provider.name} ({len(df)} rows)"
+                    )
+                    return df
+                logger.warning(
+                    f"[StockDataFetcher] {provider.name} stale for {stock_code} "
+                    f"(last {last.date()} < {as_of}); trying next source"
                 )
-                return df
+                continue
 
             logger.warning(
                 f"[StockDataFetcher] {provider.name} returned empty data for {stock_code}"
@@ -215,6 +222,12 @@ class StockDataFetcher:
             f"[StockDataFetcher] All providers failed for {stock_code}. "
             f"Tried: {', '.join(tried_providers)}"
         )
+        if best is not None:
+            logger.warning(
+                f"[StockDataFetcher] No current source for {stock_code}; "
+                f"using freshest ({best[2]}, last {best[0].date()})"
+            )
+            return best[1]
         return pd.DataFrame()
 
 
@@ -230,8 +243,35 @@ def get_data_fetcher() -> StockDataFetcher:
     return _fetcher
 
 
+def _market_of(stock_code: str) -> str:
+    code_upper = stock_code.upper()
+    if code_upper.endswith(".SH") or code_upper.endswith(".SZ"):
+        return "a_share"
+    if code_upper.endswith(".HK"):
+        return "hk"
+    return "us"
+
+
+def reference_date(stock_code: str, now=None) -> str:
+    """Latest COMPLETED session for the stock's market (Beijing time).
+
+    A-shares close 15:00, HK 16:00; before that the reference is the previous
+    business day. Used to reject stale-but-non-empty provider responses.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    now = now or datetime.now(timezone(timedelta(hours=8)))
+    market = _market_of(stock_code)
+    close_hour = 15 if market == "a_share" else 16
+    d = pd.Timestamp(now.date())
+    if now.hour < close_hour:
+        d -= pd.tseries.offsets.BDay(1)
+    return d.strftime("%Y-%m-%d")
+
+
 def fetch_stock_data(
-    stock_code: str, days: int = 120, providers: Optional[List[str]] = None
+    stock_code: str, days: int = 120, providers: Optional[List[str]] = None,
+    as_of: Optional[str] = None,
 ) -> pd.DataFrame:
     """Convenience function to fetch stock data.
 
@@ -243,7 +283,7 @@ def fetch_stock_data(
     Returns:
         DataFrame with stock data or empty DataFrame on failure
     """
-    return get_data_fetcher().fetch(stock_code, days=days, providers=providers)
+    return get_data_fetcher().fetch(stock_code, days=days, providers=providers, as_of=as_of)
 
 
 # A-share index code mapping
