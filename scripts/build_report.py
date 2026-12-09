@@ -182,6 +182,19 @@ def regime_banner(regime):
     )
 
 
+def reference_session(now_cst):
+    """Latest COMPLETED session: before 16:00 Beijing (HK close) it is yesterday.
+
+    Per-stock last-bar dates differ across providers; anchoring to a common
+    reference stops a 1-day horizon from 'predicting' an already-elapsed day.
+    """
+    import pandas as pd
+    d = pd.Timestamp(now_cst.date())
+    if now_cst.hour < 16:
+        d -= pd.tseries.offsets.BDay(1)
+    return d.strftime("%Y-%m-%d")
+
+
 def load_rows(src):
     """Parse scan output; tolerate stray library prints around the JSON array."""
     try:
@@ -312,7 +325,7 @@ def commentary_card(c):
 
 
 def build(rows, generated, target, regime=None, commentary=None, signal_stats=None,
-          review=None, hk_gap=None, etf_volume=None):
+          review=None, hk_gap=None, etf_volume=None, reference=None):
     if not rows:
         table = '<p style="color:var(--muted)">今日无信号（扫描失败或全部为中性）。</p>'
     else:
@@ -343,9 +356,9 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                 factors = "；".join((r.get("bullish_factors") or [])[:2]) if d == "UP" \
                     else "；".join((r.get("bearish_factors") or [])[:2])
             code, name = r.get("stock_code", ""), r.get("stock_name", "")
-            row_target = r.get("target_date", "")
-            # data-source lag: a 1-day target already in the past is not a call
-            stale = "（数据滞后）" if row_target and target and row_target < target else ""
+            # data-source lag: anchor to the common completed session
+            stale = ("（滞后）" if reference and r.get("prediction_date") != reference
+                     else "")
             gap = r.get("trend_gap")
             trend = r.get("trend_ma50")
             if gap is not None:
@@ -378,7 +391,8 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             "仅略高于随机；<b>ML 方向约 50%</b>（≈抛硬币），信号一致或高置信筛选也未能稳定提高命中率，"
             "故仅作参考。请勿把「置信度」当作上涨概率。</div>"
             "<div class='legend'>「实测 1 日命中率」= 该指标历史信号方向与次日涨跌一致的比例，"
-            "来自持久化信号台账（样本 ≥30 才显示命中率）。</div>"
+            "来自持久化信号台账（样本 ≥30 才显示命中率）。"
+            "标「滞后」的行数据未更新到最近收盘，其预测日已过，不作为当日参考。</div>"
             "<table><thead><tr>"
             "<th data-i='0'>代码</th><th data-i='1'>名称</th>"
             "<th data-i='2'>趋势方向（vs MA50）</th><th data-i='3'>20日动量</th>"
@@ -404,8 +418,11 @@ def main():
     rows = load_rows(src)
 
     cst = timezone(timedelta(hours=8))
-    generated = datetime.now(cst).strftime("%Y-%m-%d %H:%M")
-    target = max((r.get("target_date", "") for r in rows), default="")
+    now = datetime.now(cst)
+    generated = now.strftime("%Y-%m-%d %H:%M")
+    reference = reference_session(now)
+    import pandas as pd
+    target = (pd.Timestamp(reference) + pd.tseries.offsets.BDay(1)).strftime("%Y-%m-%d")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     regime = None
@@ -446,7 +463,7 @@ def main():
             print(f"warning: could not read etf volume ({e})", file=sys.stderr)
     (out_dir / "index.html").write_text(
         build(rows, generated, target, regime, commentary, signal_stats, review,
-              hk_gap, etf_volume),
+              hk_gap, etf_volume, reference),
         encoding="utf-8"
     )
     share = Path(__file__).parent.parent / "assets" / "share.png"
