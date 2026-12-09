@@ -116,12 +116,6 @@ class TestFeatureTypes(unittest.TestCase):
 
         self.assertEqual(TechnicalFeatures(None).feature_type, "technical")
 
-    def test_feature_type_fundamental(self):
-        """Test fundamental feature type."""
-        from src.features.fundamental import FundamentalFeatures
-
-        self.assertEqual(FundamentalFeatures(None).feature_type, "fundamental")
-
     def test_feature_type_market(self):
         """Test market feature type."""
         from src.features.market import MarketFeatures

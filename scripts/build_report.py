@@ -350,10 +350,8 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
     else:
         rows = sorted(rows, key=lambda r: (r.get("trend_gap") if r.get("trend_gap") is not None else -999), reverse=True)
         body = []
-        dir_rank = {"UP": 2, "NEUTRAL": 1, "DOWN": 0}
         for r in rows:
             d = (r.get("direction") or "NEUTRAL").upper()
-            conf = r.get("confidence", 0)
             price = r.get("current_price")
             price_str = f"{price:.2f}" if price is not None else "-"
             det = (r.get("bullish_details") if d == "UP"
@@ -395,8 +393,6 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                 f"<td data-v='{name}' class='name'>{name}{stale}</td>"
                 f"<td data-v='{trend_v}' class='{trend_cls}'>{trend_str}</td>"
                 f"<td data-v='{m20_v}' class='{m20_cls}'>{m20_str}</td>"
-                f"<td data-v='{dir_rank.get(d, 1)}' class='{d}'>{dir_text(d)}</td>"
-                f"<td data-v='{conf}'>{conf:.0%}</td>"
                 f"<td data-v='{price if price is not None else -1}'>{price_str}</td>"
                 f"<td class='factors'>{factors}</td></tr>"
             )
@@ -415,8 +411,7 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             "<table><thead><tr>"
             "<th data-i='0'>代码</th><th data-i='1'>名称</th>"
             "<th data-i='2'>趋势方向（vs MA50）</th><th data-i='3'>20日动量</th>"
-            "<th data-i='4'>ML方向（参考）</th><th data-i='5'>ML置信度</th>"
-            "<th data-i='6'>现价</th>"
+            "<th data-i='4'>现价</th>"
             "<th>主要因素</th>"
             "</tr></thead><tbody>" + "".join(body) + "</tbody></table>"
         )

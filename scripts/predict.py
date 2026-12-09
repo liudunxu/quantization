@@ -378,70 +378,11 @@ def run_prediction(
             df, backtest_days=30, purge_days=forward_days
         )
 
-    should_train = not skip_training and not fast_mode
-    trend_weight = (
-        stock_strategy.trend_label_weight if stock_strategy
-        else training_cfg.get("trend_weight", 0.15)
-    )
-    momentum_label_weight = (
-        stock_strategy.momentum_label_weight if stock_strategy
-        else training_cfg.get("momentum_weight", 0.15)
-    )
-    market_label_weight = (
-        stock_strategy.market_label_weight if stock_strategy
-        else training_cfg.get("market_weight", 0.10)
-    )
-    use_composite = training_cfg.get("use_composite_labels", True)
-    label_kwargs = dict(
-        use_composite_labels=use_composite,
-        trend_weight=trend_weight,
-        momentum_weight=momentum_label_weight,
-        market_weight=market_label_weight,
-    )
+    # ML removed from the direction path: no training, no cached model.
+    model = None
 
-    if should_train:
-        if multi_model:
-            from src.models import MultiModelEnsemble
-            ensemble = MultiModelEnsemble()
-            train_result = ensemble.train(
-                train_df, forward_days=forward_days, threshold=threshold,
-                **label_kwargs,
-            )
-            model = ensemble
-            logger.info(f"Models trained: {train_result.get('models_trained', [])}")
-        else:
-            model = _service.model_pipeline.train(
-                train_df, forward_days=forward_days, threshold=threshold,
-                **label_kwargs,
-            )
-        _service.cache_model(code, model, forward_days)
-        _service.save_disk_model(code, model, forward_days)
-    else:
-        model = (_service.get_cached_model(code, forward_days)
-                 or _service.load_disk_model(code, forward_days))
-        if model is None:
-            if fast_mode:
-                logger.info("Fast mode: no cached model, skipping ML prediction")
-                model = None
-            else:
-                logger.info("No cached model found, training new model...")
-                if multi_model:
-                    from src.models import MultiModelEnsemble
-                    ensemble = MultiModelEnsemble()
-                    ensemble.train(
-                        train_df, forward_days=forward_days, threshold=threshold,
-                        **label_kwargs,
-                    )
-                    model = ensemble
-                else:
-                    model = _service.model_pipeline.train(
-                        train_df, forward_days=forward_days, threshold=threshold,
-                        **label_kwargs,
-                    )
-                _service.cache_model(code, model, forward_days)
-                _service.save_disk_model(code, model, forward_days)
-
-    if skip_eval or fast_mode:
+    if skip_eval or fast_mode or model is None:
+        # ML removed: no model to evaluate; fall back to cached metrics if any
         eval_metrics = _service.load_disk_metrics(code, forward_days) or {
             "accuracy": 0.5, "precision_up": 0.5, "recall_up": 0.5, "f1_up": 0.5,
             "precision_down": 0.5, "recall_down": 0.5, "f1_down": 0.5,
@@ -471,7 +412,8 @@ def run_prediction(
         "model_accuracy": accuracy,
     })
 
-    prediction = ensemble_predictor.predict(model, df, current_price, fast_mode=fast_mode)
+    prediction = (ensemble_predictor.predict(model, df, current_price, fast_mode=fast_mode)
+                  if model is not None else {})
 
     prediction["stock_code"] = code
     prediction["market"] = market
@@ -518,6 +460,29 @@ def run_prediction(
             prediction["momentum_20d_dir"] = "up" if m20 > 0 else "down"
     except Exception:
         pass
+
+    # Measured: CatBoost direction ~50%, price vs MA50 ~52%. ML removed entirely;
+    # direction = trend only; confidence is a trend-strength score, NOT a probability.
+    trend = prediction.get("trend_ma50")
+    gap = prediction.get("trend_gap")
+    if market == "a_share":
+        # measured: per-stock rule selection beats a uniform MA50 call by ~1-1.5pp
+        # out of sample in both halves. HK stays on the MA50 baseline (unstable).
+        from src.predictors.per_stock_strategy import select_rule
+        rule, direction = select_rule(df)
+        if rule and direction:
+            prediction["direction"] = "UP" if direction > 0 else "DOWN"
+            prediction["strategy_rule"] = rule
+        elif trend in ("up", "down"):
+            prediction["direction"] = "UP" if trend == "up" else "DOWN"
+    elif trend in ("up", "down"):
+        prediction["direction"] = "UP" if trend == "up" else "DOWN"
+    prediction["confidence"] = min(0.5 + abs(gap or 0.0), 0.75)
+    # ML removed: neutral placeholders so downstream formatters stay valid.
+    prediction["ml_action"] = "HOLD"
+    prediction["ml_confidence"] = 0.5
+    for k in ("ml_up_prob", "ml_down_prob", "ml_hold_prob"):
+        prediction[k] = 0.5
 
     clean_data = {}
     for key, value in prediction.items():

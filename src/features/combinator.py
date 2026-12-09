@@ -9,14 +9,10 @@ import pandas as pd
 from ..utils.cache import FeatureCache
 from .alpha_features import AlphaFeatures
 from .company_events import CompanyEventsFeatures
-from .fundamental import FundamentalFeatures
 from .industry import IndustryFeatures
 from .market import MarketFeatures
-from .money_flow import MoneyFlowFeatures
 from .sentiment import SentimentFeatures
-from .southbound_flow import SouthboundFlowFeatures
 from .technical import TechnicalFeatures
-from .us_market_sentiment import USMarketSentimentFeatures
 
 logger = logging.getLogger(__name__)
 
@@ -39,15 +35,11 @@ class FeatureCombinator:
         self.cache = cache
         self.extractors = {
             "technical": TechnicalFeatures(cache),
-            "fundamental": FundamentalFeatures(cache),
             "market": MarketFeatures(cache),
             "industry": IndustryFeatures(cache),
-            "money_flow": MoneyFlowFeatures(cache),
             "sentiment": SentimentFeatures(cache),
-            "southbound_flow": SouthboundFlowFeatures(cache),
             "company_events": CompanyEventsFeatures(cache),
             "alpha": AlphaFeatures(cache),
-            "us_market_sentiment": USMarketSentimentFeatures(cache),
         }
 
     def get_combined_features(
@@ -72,12 +64,13 @@ class FeatureCombinator:
         if not market_df.empty:
             features["market"] = market_df
 
-        # Fundamental features (point in time - latest)
-        fund_df = self.extractors["fundamental"].get_or_extract(
-            stock_code, force_refresh=force_refresh
-        )
-        if not fund_df.empty:
-            features["fundamental"] = fund_df
+        # NOTE: fundamental features are a TODAY snapshot (PE/ROE/growth...).
+        # Broadcasting them onto historical rows is look-ahead bias, so they
+        # are excluded from the training frame.
+        # us_market_sentiment / money_flow / southbound_flow extractors were
+        # removed: the first only applies to US stocks (zero placeholders for
+        # A/HK), the latter two currently fail to fetch and only add empty
+        # columns and provider timeouts.
 
         # Industry features (time series)
         industry_df = self.extractors["industry"].get_or_extract(
@@ -92,22 +85,6 @@ class FeatureCombinator:
         )
         if not sentiment_df.empty:
             features["sentiment"] = sentiment_df
-
-        # Money flow features (time series) - A-share only
-        if not stock_code.endswith(".HK"):
-            mf_df = self.extractors["money_flow"].get_or_extract(
-                stock_code, force_refresh=force_refresh, days=days
-            )
-            if not mf_df.empty:
-                features["money_flow"] = mf_df
-
-        # Southbound flow features (time series) - HK only
-        if stock_code.endswith(".HK"):
-            sb_df = self.extractors["southbound_flow"].get_or_extract(
-                stock_code, force_refresh=force_refresh, days=days
-            )
-            if not sb_df.empty:
-                features["southbound_flow"] = sb_df
 
         # Company events features (time series) - All markets
         events_df = self.extractors["company_events"].get_or_extract(
@@ -127,14 +104,6 @@ class FeatureCombinator:
                 if not alpha_df.empty:
                     features["alpha"] = alpha_df
 
-        # US market sentiment features - US stocks only
-        if not stock_code.endswith((".SZ", ".SH", ".HK")):
-            us_sent_df = self.extractors["us_market_sentiment"].get_or_extract(
-                stock_code, force_refresh=force_refresh, days=days
-            )
-            if not us_sent_df.empty:
-                features["us_market_sentiment"] = us_sent_df
-
         if not features:
             return pd.DataFrame()
 
@@ -146,11 +115,8 @@ class FeatureCombinator:
         merge_specs = [
             ("market", "_market", ["stock_code", "date"]),
             ("industry", "_industry", ["stock_code", "date", "sector", "industry"]),
-            ("money_flow", "_mf", ["stock_code", "date"]),
             ("sentiment", "_sentiment", ["stock_code", "date"]),
-            ("us_market_sentiment", "_us_sentiment", ["stock_code", "date"]),
             ("alpha", "_alpha", ["stock_code", "date"]),
-            ("southbound_flow", "_sb", ["stock_code", "date"]),
             ("company_events", "_events", ["stock_code", "date"]),
         ]
         for name, suffix, exclude in merge_specs:

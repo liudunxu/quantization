@@ -113,9 +113,9 @@ flowchart LR
 
 ## 6. 预测入口（`scripts/predict.py` / `scripts/scan.py`）
 
-- 读 `model.training` 的 forward_days/threshold；多模型集成 → EnsemblePredictor → 方向+置信度。
-  **forward_days=1（预测当日）**：工作流在开盘前运行，用昨日收盘预测今天，可于今日开盘执行。
-  模型/指标缓存键含期限，换期限不会复用旧模型。数据滞后的股票在页面标「数据滞后」。
+- **方向 = 趋势（价格 vs MA50）**。ML/CatBoost 已从方向路径移除：实测其方向准确率约 50%（≈抛硬币），
+  低于趋势的 ~52%，且每天重训 60+ 模型是 cron 不准时与数据源超时的主因。
+  因此不再训练/加载 ML 模型，`confidence` 改为趋势强度（**非上涨概率**）。
 - 训练/评估切分带 **purge**（剔除 forward_days 前视行）；评估按预测期收益打分。
 - 预测缓存 24h（含参数键）；`scan --slow` 真正重训。
 - 输出附带趋势信号 `trend_ma50` / `trend_gap` / `momentum_20d` 与预测窗口终点 `target_date`。

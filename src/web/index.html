@@ -326,10 +326,10 @@ function renderResult(r) {
         <b style="color:var(--text)">${r.target_date || "-"}</b>（${r.horizon_days || 1} 个交易日）的涨跌方向；开盘前生成，可于该日开盘执行。
       </div>
       <div style="margin-top:10px">
-        <span style="color:var(--muted);font-size:13px">综合置信度</span>
+        <span style="color:var(--muted);font-size:13px">趋势强度（非概率）</span>
         <span style="font-size:20px;font-weight:700;margin-left:8px">${fmtPct(r.confidence)}</span>
         <div class="conf-bar"><div class="conf-fill" style="width:${(r.confidence||0)*100}%"></div></div>
-        <div class="why" style="margin:8px 0 0">实测：趋势信号 1 日命中率约 52%，ML 方向约 50%（≈抛硬币）；「置信度」不是上涨概率，信号一致或高置信筛选也未能稳定提高命中率。命中率未扣交易成本。</div>
+        <div class="why" style="margin:8px 0 0">实测：趋势信号 1 日命中率约 52%；ML 模型已移除（实测约 50%，≈抛硬币）；「趋势强度」不是上涨概率，信号一致或高置信筛选也未能稳定提高命中率。命中率未扣交易成本。</div>
       </div>
       <div class="grid">
         <div class="kv"><div class="k">现价</div><div class="v">${r.current_price != null ? Number(r.current_price).toFixed(2) : "-"}</div></div>
@@ -337,10 +337,6 @@ function renderResult(r) {
         <div class="kv"><div class="k">支撑 / 阻力</div><div class="v" style="font-size:14px">${r.support ? Number(r.support).toFixed(2) : "-"} / ${r.resistance ? Number(r.resistance).toFixed(2) : "-"}</div></div>
         <div class="kv"><div class="k">模型准确率</div><div class="v">${fmtPct(r.model_accuracy)}</div></div>
       </div>
-      <div class="section-title">ML 概率分布（参考）</div>
-      ${probRow("买入", r.ml_up_prob, "var(--up)")}
-      ${probRow("持有", r.ml_hold_prob, "var(--neutral)")}
-      ${probRow("卖出", r.ml_down_prob, "var(--down)")}
       <div class="section-title">趋势信号（实测对单股方向比 ML 更准）</div>
       <div class="grid">
         <div class="kv"><div class="k">价格 vs MA50</div><div class="v ${dirClass((r.trend_ma50||"").toUpperCase())}">${r.trend_ma50 ? (r.trend_ma50==="up"?"站上 ↑":"跌破 ↓") : "-"}${r.trend_gap!=null?` (${(r.trend_gap*100).toFixed(1)}%)`:""}</div></div>
