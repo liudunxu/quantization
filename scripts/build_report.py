@@ -22,9 +22,17 @@ TEMPLATE = """<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>每日股票信号 - {date}</title>
+<meta name="description" content="开盘前预测当日涨跌方向 · 趋势 + 量化 · A股/港股/美股 · 实测命中率与每日复盘">
+<meta property="og:title" content="每日股票信号">
+<meta property="og:description" content="开盘前预测当日涨跌方向 · 趋势 + 量化 · 实测命中率与每日复盘">
+<meta property="og:image" content="https://stock.zkwatcher.top/share.png">
+<meta name="theme-color" content="#0f1419">
+<meta name="color-scheme" content="dark">
 <style>
   :root {{ --bg:#0f1419; --card:#1a2129; --border:#2a3441; --text:#e6e9ed;
-           --muted:#8b98a5; --up:#f6465d; --down:#2ebd85; --accent:#4a9eff; }}
+           --muted:#8b98a5; --up:#f6465d; --down:#2ebd85; --accent:#4a9eff;
+           color-scheme:dark; }}
+  html {{ background:var(--bg); }}
   * {{ box-sizing:border-box; margin:0; padding:0; }}
   body {{ background:var(--bg); color:var(--text); padding:16px;
          font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; }}
@@ -440,6 +448,9 @@ def main():
               hk_gap, etf_volume),
         encoding="utf-8"
     )
+    share = Path(__file__).parent.parent / "assets" / "share.png"
+    if share.exists():  # dark share card so WeChat previews are not a white box
+        (out_dir / "share.png").write_bytes(share.read_bytes())
     # Machine-readable twin of the page. Pages sends Access-Control-Allow-Origin: *,
     # so other apps (including browser JS) can GET this cross-origin.
     (out_dir / "api.json").write_text(
