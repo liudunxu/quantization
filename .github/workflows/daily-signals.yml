@@ -99,6 +99,10 @@ jobs:
       - name: Calendar / key-date signal
         run: python scripts/calendar_signal.py --out calendar.json
         continue-on-error: true
+      # Backfill any days that a provider failed on, from the trading calendar
+      - name: Repair missing bars (gap backfill)
+        run: python scripts/repair_bars.py --days 400 --max-stocks 60
+        continue-on-error: true
       - name: Build static report
         run: python scripts/build_report.py signals.json site/ market_regime.json commentary.json signal_stats.json review.json hk_gap.json etf_volume.json calendar.json
       - name: Persist signal ledger
