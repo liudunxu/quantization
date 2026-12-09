@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.predictors.indicator_guide import IMPORTANCE_LABEL  # noqa: E402
+from src.utils.stock_info import STOCK_NAMES  # noqa: E402
 
 TEMPLATE = """<!DOCTYPE html>
 <html lang="zh-CN">
@@ -40,6 +41,7 @@ TEMPLATE = """<!DOCTYPE html>
   .UP {{ color:var(--up); font-weight:600; }}
   .DOWN {{ color:var(--down); font-weight:600; }}
   .NEUTRAL {{ color:var(--muted); }}
+  .name {{ white-space:nowrap; }}
   .factors {{ font-size:12px; color:var(--muted); max-width:340px; }}
   .f {{ margin:0 0 8px; }}
   .f:last-child {{ margin-bottom:0; }}
@@ -85,6 +87,7 @@ TEMPLATE = """<!DOCTYPE html>
   {regime}
   {commentary}
   {hk_gap}
+  {etf_volume}
   {review}
   <div class="card">
     {table}
@@ -127,7 +130,7 @@ TEMPLATE = """<!DOCTYPE html>
   ths.forEach(th => th.addEventListener('click', () => {{
     const i = +th.dataset.i;
     if (i === sortI) desc = !desc;
-    else {{ sortI = i; desc = ![0, 1, 7].includes(i); }}
+    else {{ sortI = i; desc = ![0, 1].includes(i); }}
     apply();
   }}));
   apply();
@@ -147,31 +150,26 @@ def dir_text(d):
 def regime_banner(regime):
     if not regime or not regime.get("markets"):
         return ""
-    cards = []
+    parts = []
     for g, m in regime["markets"].items():
         bull = m.get("regime") == "bull"
         cls = "UP" if bull else "DOWN"
-        state = "多头" if bull else "空头"
         exp = m.get("suggested_exposure", 0)
         trend_exp = m.get("trend_exposure", exp)
         gap = m.get("gap50")
         gap_str = f"MA50 {gap:+.1%}" if gap is not None else "MA50 n/a"
         vol = m.get("vol20")
         vol_str = f" · 波动率 {vol:.0%}" if vol is not None else ""
-        scaled = (f"（趋势 {trend_exp:.0%} × 波动率下调）"
-                  if trend_exp > exp else "")
-        strength = m.get("trend_strength", 0)
-        cards.append(
-            f"<div class='kv'><div class='k'>{g}（{m.get('contributing', m.get('n', 0))}只篮子）</div>"
-            f"<div class='v {cls}'>{state} · 建议仓位 {exp:.0%}{scaled}</div>"
-            f"<div style='font-size:12px;color:var(--muted)'>{gap_str} · {strength}/3 均线上方{vol_str}</div></div>"
+        scaled = f"（趋势 {trend_exp:.0%} × 波动率下调）" if trend_exp > exp else ""
+        parts.append(
+            f"<span class='{cls}'>{g} {'多头' if bull else '空头'} · 建议仓位 {exp:.0%}{scaled}</span>"
+            f"<span style='color:var(--muted)'>（{gap_str} · {m.get('trend_strength', 0)}/3 均线上方{vol_str}）</span>"
         )
     return (
-        "<div class='card' style='margin-bottom:16px'>"
-        "<div style='font-size:13px;color:var(--muted);margin-bottom:10px'>"
-        "市场状态 · 建议仓位（等权篮子趋势风控 + 波动率目标 — 实测最稳优势：A股 Sharpe 0.80→1.14、"
-        "回撤 −46%→−12%，2022–2026 回测）</div>"
-        "<div class='grid'>" + "".join(cards) + "</div></div>"
+        "<div class='card' style='margin-bottom:16px;padding:10px 14px;font-size:13px'>"
+        "<span style='color:var(--muted)'>组合层面风控（非个股信号）· </span>"
+        + " ｜ ".join(parts)
+        + "</div>"
     )
 
 
@@ -221,6 +219,30 @@ def hit_rate_str(signal_stats, key):
     return f"<div class='why'>实测 1 日命中率 {rate:.0%}（n={n}）</div>"
 
 
+def etf_volume_card(payload):
+    if not payload or not payload.get("rows"):
+        return ""
+    rows = "".join(
+        f"<tr><td>{r['code']}</td><td>{html.escape(r['name'])}</td>"
+        f"<td>{r['vol_ratio_today']:.2f}</td>"
+        f"<td class='{'UP' if r['triggered_today'] else 'NEUTRAL'}'>"
+        f"{'放量触发' if r['triggered_today'] else '未触发'}</td>"
+        f"<td>{r['p_up']:.0%}</td><td>{r['mean_bp']:+.0f}bp</td>"
+        f"<td>{r['strategy_cagr']:+.1%} / {r['strategy_sharpe']:.2f}</td></tr>"
+        for r in payload["rows"]
+    )
+    return (
+        "<div class='card' style='margin-bottom:16px'>"
+        f"<div style='font-size:13px;color:var(--muted);margin-bottom:6px'>"
+        f"权益 ETF 放量信号（量比 &gt;{payload['threshold']:.0f}）· 放量日次日上涨概率与均值 · "
+        f"策略为「放量日持仓/平日空仓」，已扣 {payload['cost']:.1%}/次 成本</div>"
+        f"<div style='font-size:12px;color:var(--muted);margin-bottom:8px'>{html.escape(payload['caveat'])}</div>"
+        "<table><thead><tr><th>代码</th><th>名称</th><th>今日量比</th><th>今日信号</th>"
+        "<th>放量日次日P(涨)</th><th>次日均值</th><th>策略年化/Sharpe</th></tr></thead>"
+        f"<tbody>{rows}</tbody></table></div>"
+    )
+
+
 def hk_gap_card(payload):
     if not payload or not payload.get("rows"):
         return ""
@@ -249,7 +271,7 @@ def review_card(payload):
     if not r:
         return ""
     rows = "".join(
-        f"<tr><td>{x['code']}</td>"
+        f"<tr><td>{x['code']}</td><td class='name'>{html.escape(STOCK_NAMES.get(x['code'], ''))}</td>"
         f"<td class='{'UP' if x['predicted'] > 0 else 'DOWN'}'>"
         f"{'看涨' if x['predicted'] > 0 else '看跌'}</td>"
         f"<td class='{'UP' if x['actual'] > 0 else 'DOWN'}'>{x['actual']:+.2%}</td>"
@@ -261,7 +283,7 @@ def review_card(payload):
         f"<div style='font-size:13px;color:var(--muted);margin-bottom:8px'>"
         f"昨日复盘 · {r['date']} 的趋势方向 vs 当日实际涨跌："
         f"{r['hits']}/{r['n']} 命中（{r['hit_rate']:.0%}）· 仅方向判断，不含成本</div>"
-        "<table><thead><tr><th>代码</th><th>预测</th><th>实际</th><th>命中</th></tr></thead>"
+        "<table><thead><tr><th>代码</th><th>名称</th><th>预测</th><th>实际</th><th>命中</th></tr></thead>"
         f"<tbody>{rows}</tbody></table>"
         "<div style='font-size:12px;color:var(--muted);margin-top:6px'>按实际涨跌升序，展示前 8 只</div></div>"
     )
@@ -281,7 +303,7 @@ def commentary_card(c):
 
 
 def build(rows, generated, target, regime=None, commentary=None, signal_stats=None,
-          review=None, hk_gap=None):
+          review=None, hk_gap=None, etf_volume=None):
     if not rows:
         table = '<p style="color:var(--muted)">今日无信号（扫描失败或全部为中性）。</p>'
     else:
@@ -329,13 +351,12 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             m20_v = m20 if m20 is not None else -999
             body.append(
                 f"<tr><td data-v='{code}'>{code}</td>"
-                f"<td data-v='{name}'>{name}</td>"
+                f"<td data-v='{name}' class='name'>{name}{stale}</td>"
                 f"<td data-v='{trend_v}' class='{trend_cls}'>{trend_str}</td>"
                 f"<td data-v='{m20_v}' class='{m20_cls}'>{m20_str}</td>"
                 f"<td data-v='{dir_rank.get(d, 1)}' class='{d}'>{dir_text(d)}</td>"
                 f"<td data-v='{conf}'>{conf:.0%}</td>"
                 f"<td data-v='{price if price is not None else -1}'>{price_str}</td>"
-                f"<td data-v='{row_target}'>{row_target}{stale}</td>"
                 f"<td class='factors'>{factors}</td></tr>"
             )
         table = (
@@ -353,7 +374,7 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             "<th data-i='0'>代码</th><th data-i='1'>名称</th>"
             "<th data-i='2'>趋势方向（vs MA50）</th><th data-i='3'>20日动量</th>"
             "<th data-i='4'>ML方向（参考）</th><th data-i='5'>ML置信度</th>"
-            "<th data-i='6'>现价</th><th data-i='7'>预测日</th>"
+            "<th data-i='6'>现价</th>"
             "<th>主要因素</th>"
             "</tr></thead><tbody>" + "".join(body) + "</tbody></table>"
         )
@@ -362,7 +383,8 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                            regime=regime_banner(regime),
                            commentary=commentary_card(commentary),
                            review=review_card(review),
-                           hk_gap=hk_gap_card(hk_gap))
+                           hk_gap=hk_gap_card(hk_gap),
+                           etf_volume=etf_volume_card(etf_volume))
 
 
 def main():
@@ -407,8 +429,15 @@ def main():
             hk_gap = json.loads(Path(sys.argv[7]).read_text(encoding="utf-8"))
         except Exception as e:
             print(f"warning: could not read hk gap ({e})", file=sys.stderr)
+    etf_volume = None
+    if len(sys.argv) >= 9:
+        try:
+            etf_volume = json.loads(Path(sys.argv[8]).read_text(encoding="utf-8"))
+        except Exception as e:
+            print(f"warning: could not read etf volume ({e})", file=sys.stderr)
     (out_dir / "index.html").write_text(
-        build(rows, generated, target, regime, commentary, signal_stats, review, hk_gap),
+        build(rows, generated, target, regime, commentary, signal_stats, review,
+              hk_gap, etf_volume),
         encoding="utf-8"
     )
     # Machine-readable twin of the page. Pages sends Access-Control-Allow-Origin: *,
@@ -418,7 +447,7 @@ def main():
                     "regime": regime, "commentary": commentary,
                     "signal_stats": signal_stats,
                     "review": (review or {}).get("review"),
-                    "hk_gap": hk_gap,
+                    "hk_gap": hk_gap, "etf_volume": etf_volume,
                     "results": rows}, ensure_ascii=False),
         encoding="utf-8",
     )
