@@ -1,0 +1,61 @@
+"""Supabase store: watermark read and idempotent upsert."""
+
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from src.data_providers import supabase_store as store
+
+
+def _df(last):
+    dates = pd.bdate_range(end=last, periods=3)
+    return pd.DataFrame({"date": dates, "open": [1.0] * 3, "high": [1.0] * 3,
+                         "low": [1.0] * 3, "close": [1.0] * 3, "volume": [100.0] * 3})
+
+
+class TestStore(unittest.TestCase):
+    def test_upsert_posts_merge_records(self):
+        with mock.patch.object(store, "_req", return_value=None) as rq:
+            n = store.upsert_bars("X", _df("2026-12-08"), source="tencent")
+        self.assertEqual(n, 3)
+        method, path, body = rq.call_args.args
+        self.assertEqual(method, "POST")
+        self.assertEqual(path, "bars")
+        self.assertEqual(len(body), 3)
+        self.assertEqual(body[0]["source"], "tencent")
+        self.assertIn("date", body[0])
+
+    def test_get_bars_empty_returns_empty_df(self):
+        with mock.patch.object(store, "_req", return_value=[]):
+            self.assertTrue(store.get_bars("X").empty)
+
+
+class TestStoreFetchPath(unittest.TestCase):
+    def test_fresh_store_short_circuits_network(self):
+        from src.data_providers.fetch_stock_data import StockDataFetcher
+        f = StockDataFetcher(providers=[])
+        fresh = _df("2026-12-08")
+        with mock.patch("src.data_providers.supabase_store.get_bars", return_value=fresh), \
+             mock.patch.object(f, "_fetch_network", side_effect=AssertionError("must not fetch")):
+            out = f._fetch_with_store("600887.SH", 5, None, "2026-12-08")
+        self.assertEqual(str(out["date"].iloc[-1].date()), "2026-12-08")
+
+    def test_stale_store_fetches_only_gap(self):
+        from src.data_providers.fetch_stock_data import StockDataFetcher
+        f = StockDataFetcher(providers=[])
+        stale = _df("2026-12-04")
+        with mock.patch("src.data_providers.supabase_store.get_bars", return_value=stale), \
+             mock.patch.object(f, "_fetch_network", return_value=_df("2026-12-09")), \
+             mock.patch("src.data_providers.supabase_store.upsert_bars", return_value=3) as up:
+            out = f._fetch_with_store("600887.SH", 5, None, "2026-12-08")
+        self.assertEqual(str(out["date"].iloc[-1].date()), "2026-12-09")
+        self.assertTrue(up.called)
+
+
+if __name__ == "__main__":
+    unittest.main()

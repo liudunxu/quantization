@@ -1,6 +1,7 @@
 """Stock data fetcher with multi-provider fallback."""
 
 import logging
+import os
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import List, Optional
@@ -135,6 +136,46 @@ class StockDataFetcher:
         return None
 
     def fetch(
+        self, stock_code: str, days: int = 120, providers: Optional[List[str]] = None,
+        as_of: Optional[str] = None,
+    ) -> pd.DataFrame:
+        """Fetch with a Supabase watermark first; only the missing tail hits APIs.
+
+        Falls back to the pure network chain when Supabase is not configured or
+        the stored data cannot satisfy the reference session.
+        """
+        if as_of is None and self._get_market(stock_code) in ("a_share", "hk"):
+            as_of = reference_date(stock_code)
+        if os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_KEY"):
+            try:
+                return self._fetch_with_store(stock_code, days, providers, as_of)
+            except Exception:
+                pass  # store unavailable -> pure network chain
+        return self._fetch_network(stock_code, days, providers, as_of)
+
+    def _fetch_with_store(self, stock_code, days, providers, as_of):
+        from .supabase_store import get_bars, upsert_bars
+
+        stored = get_bars(stock_code)
+        if stored.empty:
+            df = self._fetch_network(stock_code, days, providers, as_of)
+            if not df.empty:
+                upsert_bars(stock_code, df, source="network")
+            return df
+        last = stored["date"].max().normalize()
+        if as_of is None or last >= pd.Timestamp(as_of):
+            return stored.tail(days).reset_index(drop=True)
+        # only the gap beyond the watermark is fetched
+        gap_days = max(30, days - len(stored))
+        df = self._fetch_network(stock_code, gap_days, providers, as_of)
+        if not df.empty:
+            upsert_bars(stock_code, df, source="network")
+            stored = (pd.concat([stored, df])
+                      .drop_duplicates(subset=["date"], keep="last")
+                      .sort_values("date"))
+        return stored.tail(days).reset_index(drop=True)
+
+    def _fetch_network(
         self, stock_code: str, days: int = 120, providers: Optional[List[str]] = None,
         as_of: Optional[str] = None,
     ) -> pd.DataFrame:
