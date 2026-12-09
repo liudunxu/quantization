@@ -357,8 +357,10 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                     else "；".join((r.get("bearish_factors") or [])[:2])
             code, name = r.get("stock_code", ""), r.get("stock_name", "")
             # data-source lag: anchor to the common completed session
-            stale = ("（滞后）" if reference and r.get("prediction_date") != reference
-                     else "")
+            pd_ = r.get("prediction_date") or ""
+            stale = ""
+            if reference and pd_ and pd_ != reference:
+                stale = "（滞后）" if pd_ < reference else "（盘中）"
             gap = r.get("trend_gap")
             trend = r.get("trend_ma50")
             if gap is not None:
@@ -392,7 +394,8 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             "故仅作参考。请勿把「置信度」当作上涨概率。</div>"
             "<div class='legend'>「实测 1 日命中率」= 该指标历史信号方向与次日涨跌一致的比例，"
             "来自持久化信号台账（样本 ≥30 才显示命中率）。"
-            "标「滞后」的行数据未更新到最近收盘，其预测日已过，不作为当日参考。</div>"
+            "标「滞后」的行数据未更新到最近收盘、标「盘中」的行含未完成当日 bar，"
+            "两者预测日都不对齐，不作为当日参考。</div>"
             "<table><thead><tr>"
             "<th data-i='0'>代码</th><th data-i='1'>名称</th>"
             "<th data-i='2'>趋势方向（vs MA50）</th><th data-i='3'>20日动量</th>"
