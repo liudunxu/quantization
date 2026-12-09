@@ -112672,3 +112672,17 @@
 {"date": "2026-12-09", "code": "6613.HK", "indicator": "volume", "direction": 1, "source": "live"}
 {"date": "2026-12-09", "code": "6613.HK", "indicator": "vol_price", "direction": 1, "source": "live"}
 {"date": "2026-12-09", "code": "6613.HK", "indicator": "momentum", "direction": -1, "source": "live"}
+{"date": "2026-12-09", "code": "601288.SH", "indicator": "rsi", "direction": 1, "source": "live"}
+{"date": "2026-12-09", "code": "601288.SH", "indicator": "boll", "direction": 1, "source": "live"}
+{"date": "2026-12-09", "code": "601288.SH", "indicator": "kdj", "direction": 1, "source": "live"}
+{"date": "2026-12-09", "code": "601288.SH", "indicator": "cci", "direction": 1, "source": "live"}
+{"date": "2026-12-09", "code": "601288.SH", "indicator": "vol_price", "direction": 1, "source": "live"}
+{"date": "2026-12-09", "code": "601288.SH", "indicator": "willr", "direction": 1, "source": "live"}
+{"date": "2026-12-09", "code": "601288.SH", "indicator": "ma", "direction": -1, "source": "live"}
+{"date": "2026-12-09", "code": "601288.SH", "indicator": "macd", "direction": -1, "source": "live"}
+{"date": "2026-12-09", "code": "601288.SH", "indicator": "momentum", "direction": -1, "source": "live"}
+{"date": "2026-12-09", "code": "601288.SH", "indicator": "adx", "direction": -1, "source": "live"}
+{"date": "2026-12-09", "code": "601288.SH", "indicator": "dmi", "direction": -1, "source": "live"}
+{"date": "2026-12-09", "code": "601288.SH", "indicator": "ichimoku", "direction": -1, "source": "live"}
+{"date": "2026-12-09", "code": "601288.SH", "indicator": "obv", "direction": -1, "source": "live"}
+{"date": "2026-12-09", "code": "601288.SH", "indicator": "_trend", "direction": -1, "source": "live"}
