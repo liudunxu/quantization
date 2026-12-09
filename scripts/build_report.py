@@ -96,6 +96,7 @@ TEMPLATE = """<!DOCTYPE html>
   {commentary}
   {hk_gap}
   {etf_volume}
+  {calendar}
   {review}
   <div class="card">
     {table}
@@ -228,6 +229,36 @@ def hit_rate_str(signal_stats, key):
     return f"<div class='why'>实测 1 日命中率 {rate:.0%}（n={n}）</div>"
 
 
+def calendar_card(payload):
+    if not payload:
+        return ""
+    t = payload.get("today") or {}
+    tags = []
+    if t.get("month_end"):
+        tags.append("<b class='UP'>月末最后交易日</b>")
+    if t.get("month_start"):
+        tags.append("<b class='DOWN'>月初（历史偏跌）</b>")
+    if t.get("pre_holiday"):
+        tags.append("<b class='UP'>长假前 3 日</b>")
+    today_str = "、".join(tags) if tags else "无特殊日历窗口"
+    rows = "".join(
+        f"<tr><td>{label}</td><td>{s['p_up']:.0%}</td><td>{s['mean_bp']:+.0f}bp</td>"
+        f"<td>{s['n']}</td></tr>"
+        for key, label in (("month_end", "月末最后交易日"), ("month_start", "月初"),
+                           ("pre_holiday", "长假前 3 日"),
+                           ("pre_holiday_uptrend", "长假前 + 趋势多头"))
+        for s in [payload.get("stats", {}).get(key)] if s
+    )
+    return (
+        "<div class='card' style='margin-bottom:16px'>"
+        f"<div style='font-size:13px;color:var(--muted);margin-bottom:6px'>"
+        f"日历 / 关键日期信号 · 今日（{t.get('date', '-')}）：{today_str}</div>"
+        f"<div style='font-size:12px;color:var(--muted);margin-bottom:8px'>{html.escape(payload.get('caveat', ''))}</div>"
+        "<table><thead><tr><th>窗口</th><th>次日上涨概率</th><th>次日均值</th><th>样本</th></tr></thead>"
+        f"<tbody>{rows}</tbody></table></div>"
+    )
+
+
 def etf_volume_card(payload):
     if not payload or not payload.get("rows"):
         return ""
@@ -312,7 +343,7 @@ def commentary_card(c):
 
 
 def build(rows, generated, target, regime=None, commentary=None, signal_stats=None,
-          review=None, hk_gap=None, etf_volume=None, reference=None):
+          review=None, hk_gap=None, etf_volume=None, reference=None, calendar=None):
     if not rows:
         table = '<p style="color:var(--muted)">今日无信号（扫描失败或全部为中性）。</p>'
     else:
@@ -394,7 +425,8 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                            commentary=commentary_card(commentary),
                            review=review_card(review),
                            hk_gap=hk_gap_card(hk_gap),
-                           etf_volume=etf_volume_card(etf_volume))
+                           etf_volume=etf_volume_card(etf_volume),
+                           calendar=calendar_card(calendar))
 
 
 def main():
@@ -451,9 +483,15 @@ def main():
             etf_volume = json.loads(Path(sys.argv[8]).read_text(encoding="utf-8"))
         except Exception as e:
             print(f"warning: could not read etf volume ({e})", file=sys.stderr)
+    calendar = None
+    if len(sys.argv) >= 10:
+        try:
+            calendar = json.loads(Path(sys.argv[9]).read_text(encoding="utf-8"))
+        except Exception as e:
+            print(f"warning: could not read calendar ({e})", file=sys.stderr)
     (out_dir / "index.html").write_text(
         build(rows, generated, target, regime, commentary, signal_stats, review,
-              hk_gap, etf_volume, reference),
+              hk_gap, etf_volume, reference, calendar),
         encoding="utf-8"
     )
     share = Path(__file__).parent.parent / "assets" / "share.png"
@@ -467,6 +505,7 @@ def main():
                     "signal_stats": signal_stats,
                     "review": (review or {}).get("review"),
                     "hk_gap": hk_gap, "etf_volume": etf_volume,
+                    "calendar": calendar,
                     "results": rows}, ensure_ascii=False),
         encoding="utf-8",
     )
