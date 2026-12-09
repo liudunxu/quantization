@@ -20,6 +20,7 @@ from .fetch_stock_data import (
 )
 from .openbb_provider import OpenBBProvider
 from .sentiment_provider import SentimentProvider
+from .tencent_provider import TencentProvider
 from .tushare_provider import TushareProvider
 from .yfinance_provider import YFinanceProvider
 
@@ -31,6 +32,7 @@ __all__ = [
     "BaostockProvider",
     "OpenBBProvider",
     "SentimentProvider",
+    "TencentProvider",
     "StockDataFetcher",
     "get_data_fetcher",
     "fetch_stock_data",

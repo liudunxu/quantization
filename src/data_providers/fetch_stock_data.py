@@ -12,6 +12,7 @@ from .akshare_provider import AKShareProvider
 from .baostock_provider import BaostockProvider
 from .base import BaseDataProvider
 from .openbb_provider import OpenBBProvider
+from .tencent_provider import TencentProvider
 from .tushare_provider import TushareProvider
 from .yfinance_provider import YFinanceProvider
 
@@ -19,8 +20,8 @@ logger = logging.getLogger(__name__)
 
 # Default provider order by market
 MARKET_PROVIDER_ORDER = {
-    "a_share": ["baostock", "akshare", "tushare", "openbb", "yfinance"],
-    "hk": ["yfinance", "openbb", "akshare", "tushare"],
+    "a_share": ["baostock", "tencent", "akshare", "tushare", "openbb", "yfinance"],
+    "hk": ["yfinance", "tencent", "openbb", "akshare", "tushare"],
     "us": ["yfinance", "openbb"],
 }
 
@@ -105,6 +106,7 @@ class StockDataFetcher:
         if providers is None:
             self.providers: List[BaseDataProvider] = [
                 BaostockProvider(),
+                TencentProvider(),
                 OpenBBProvider(),
                 YFinanceProvider(),
                 AKShareProvider(),
@@ -125,6 +127,7 @@ class StockDataFetcher:
             "yfinance": YFinanceProvider,
             "akshare": AKShareProvider,
             "tushare": TushareProvider,
+            "tencent": TencentProvider,
         }
         provider_cls = name_map.get(name.lower())
         if provider_cls:
