@@ -239,14 +239,20 @@ def calendar_card(payload):
     if t.get("month_start"):
         tags.append("<b class='DOWN'>月初（历史偏跌）</b>")
     if t.get("pre_holiday"):
-        tags.append("<b class='UP'>长假前 3 日</b>")
+        tags.append("<b class='UP'>节前 5 日</b>")
+    if t.get("post_holiday"):
+        tags.append("<b class='UP'>节后 10 日</b>")
+    if t.get("month"):
+        tags.append(f"<span style='color:var(--muted)'>{t['month']} 月</span>")
     today_str = "、".join(tags) if tags else "无特殊日历窗口"
     rows = "".join(
         f"<tr><td>{label}</td><td>{s['p_up']:.0%}</td><td>{s['mean_bp']:+.0f}bp</td>"
         f"<td>{s['n']}</td></tr>"
         for key, label in (("month_end", "月末最后交易日"), ("month_start", "月初"),
-                           ("pre_holiday", "长假前 3 日"),
-                           ("pre_holiday_uptrend", "长假前 + 趋势多头"))
+                           ("pre_holiday", "节前 5 日"),
+                           ("pre_holiday_uptrend", "节前 + 趋势多头"),
+                           ("post_holiday", "节后 10 日"),
+                           ("this_month", f"当月（{t.get('month', '-')} 月）"))
         for s in [payload.get("stats", {}).get(key)] if s
     )
     return (
