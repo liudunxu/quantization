@@ -47,7 +47,7 @@ class TencentProvider(BaseDataProvider):
                 req = urllib.request.Request(
                     URL.format(sym=sym, days=max(days, 30)),
                     headers={"User-Agent": "Mozilla/5.0"})
-                with urllib.request.urlopen(req, timeout=10) as r:
+                with urllib.request.urlopen(req, timeout=15) as r:
                     payload = json.loads(r.read().decode("utf-8", "replace"))
                 node = (payload.get("data") or {}).get(sym) or {}
                 rows = node.get("qfqday") or node.get("day") or []

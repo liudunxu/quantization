@@ -186,10 +186,12 @@ class StockDataFetcher:
             executor = ThreadPoolExecutor(max_workers=1)
             future = executor.submit(provider.fetch, stock_code, days, 1, 1.0)
             try:
-                df = future.result(timeout=10)
+                # overseas runners reach CN endpoints slowly; 10s cut off valid
+                # backup responses and left stale primary data in place
+                df = future.result(timeout=20)
             except FutureTimeoutError:
                 logger.warning(
-                    f"[StockDataFetcher] {provider.name} timed out after 10s for {stock_code}"
+                    f"[StockDataFetcher] {provider.name} timed out after 20s for {stock_code}"
                 )
                 continue
             except Exception as e:
