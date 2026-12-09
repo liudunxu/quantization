@@ -14,6 +14,7 @@ Write path: upsert_bars() is idempotent on (code, date).
 import json
 import os
 import urllib.request
+from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 
@@ -62,9 +63,22 @@ def upsert_rows(table, rows):
     return len(rows)
 
 
-def latest_date(code):
-    df = _req("GET", f"{TABLE}?code=eq.{code}&select=date&order=date.desc&limit=1")
+def latest_date(stock_code):
+    df = _req("GET", f"{TABLE}?code=eq.{stock_code}&select=date&order=date.desc&limit=1")
     return pd.to_datetime(df[0]["date"]) if df else None
+
+
+def save_snapshot(kind, payload, date=None):
+    """Persist one daily output artifact (regime/stats/review/gap/volume/calendar).
+
+    Lets review/audit reconstruct what each signal looked like on a given day,
+    instead of only keeping the latest snapshot.
+    """
+    if payload is None:
+        return 0
+    cst = timezone(timedelta(hours=8))
+    date = date or datetime.now(cst).strftime("%Y-%m-%d")
+    return upsert_rows("snapshots", [{"date": date, "kind": kind, "payload": payload}])
 
 
 def upsert_bars(code, df, source="unknown"):

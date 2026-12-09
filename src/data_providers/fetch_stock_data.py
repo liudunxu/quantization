@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 # Default provider order by market
 MARKET_PROVIDER_ORDER = {
-    "a_share": ["baostock", "tencent", "akshare", "tushare", "openbb", "yfinance"],
+    "a_share": ["tushare", "tencent", "baostock", "akshare", "openbb", "yfinance"],
     "hk": ["yfinance", "tencent", "openbb", "akshare", "tushare"],
     "us": ["yfinance", "openbb"],
 }

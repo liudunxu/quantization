@@ -7,6 +7,7 @@ Usage: python scripts/build_report.py signals.json output_dir/
 
 import html
 import json
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -511,6 +512,17 @@ def main():
         encoding="utf-8",
     )
     print(f"Report written: {out_dir / 'index.html'} ({len(rows)} signals) + api.json")
+    if os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_KEY"):
+        from src.data_providers.supabase_store import save_snapshot
+        day = generated[:10]
+        for kind, payload in (("regime", regime), ("commentary", commentary),
+                              ("signal_stats", signal_stats), ("review", review),
+                              ("hk_gap", hk_gap), ("etf_volume", etf_volume),
+                              ("calendar", calendar)):
+            try:
+                save_snapshot(kind, payload, date=day)
+            except Exception as e:
+                print(f"warning: snapshot {kind} failed: {e}", file=sys.stderr)
 
 
 if __name__ == "__main__":
