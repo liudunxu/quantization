@@ -1,5 +1,4 @@
 """Intraday 5-min features at 1-day horizon, larger sample + Supabase persistence."""
-import os
 import sys
 import warnings
 from pathlib import Path

@@ -30,6 +30,17 @@ MAX_CHARS = 600
 
 def build_prompt(rows, regime):
     lines = ["以下是今日量化扫描结果（等权篮子趋势 + 个股趋势强度）：", ""]
+    # Optional real news for grounding; failure to fetch it must not change the report
+    try:
+        from src.data_providers.supabase_store import get_rows
+        news = get_rows("news", "?order=date.desc&limit=3")
+        if news:
+            lines.append("当日相关新闻（供参考，勿过度解读）：")
+            for n in news:
+                lines.append(f"- {n.get('title') or ''}")
+            lines.append("")
+    except Exception:
+        pass
     for g, m in (regime or {}).get("markets", {}).items():
         parts = [f"- {g}：{m.get('regime')}，建议仓位 {m.get('suggested_exposure', 0):.0%}"]
         if m.get("gap50") is not None:

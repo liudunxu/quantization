@@ -75,6 +75,10 @@ jobs:
       # Optional: an LLM reads the day's signals and writes a short commentary.
       # Every failure path (no key, no free model, API error) is a no-op, so the
       # report is never blocked by it.
+      - name: Ingest market news for LLM grounding
+        run: python scripts/news_ingest.py
+        continue-on-error: true
+      # Optional: an LLM reads the day's signals and writes a short commentary.
       - name: AI market commentary (optional)
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
