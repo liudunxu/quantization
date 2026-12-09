@@ -112686,3 +112686,7 @@
 {"date": "2026-12-09", "code": "601288.SH", "indicator": "ichimoku", "direction": -1, "source": "live"}
 {"date": "2026-12-09", "code": "601288.SH", "indicator": "obv", "direction": -1, "source": "live"}
 {"date": "2026-12-09", "code": "601288.SH", "indicator": "_trend", "direction": -1, "source": "live"}
+{"date": "2026-12-09", "code": "0700.HK", "indicator": "vol_price", "direction": -1, "source": "live"}
+{"date": "2026-12-09", "code": "0981.HK", "indicator": "volume", "direction": 1, "source": "live"}
+{"date": "2026-12-09", "code": "0981.HK", "indicator": "kdj", "direction": -1, "source": "live"}
+{"date": "2026-12-09", "code": "6613.HK", "indicator": "kdj", "direction": -1, "source": "live"}
