@@ -35,20 +35,19 @@ class TestReportApi(unittest.TestCase):
             self.assertIn("target", data)
 
 
-class TestReferenceSession(unittest.TestCase):
-    def test_before_close_uses_previous_session(self):
-        from datetime import datetime, timedelta, timezone
-
-        from scripts.build_report import reference_session
-        cst = timezone(timedelta(hours=8))
-        # Wed 2026-12-09 10:41 -> Tue 12-08; Mon 09:00 -> Fri 12-04
-        self.assertEqual(reference_session(datetime(2026, 12, 9, 10, 41, tzinfo=cst)),
-                         "2026-12-08")
-        self.assertEqual(reference_session(datetime(2026, 12, 7, 9, 0, tzinfo=cst)),
-                         "2026-12-04")
-        # after HK close -> same day
-        self.assertEqual(reference_session(datetime(2026, 12, 9, 16, 30, tzinfo=cst)),
-                         "2026-12-09")
+class TestStaleAnchor(unittest.TestCase):
+    def test_lagging_rows_marked_against_freshest(self):
+        rows = [
+            {"stock_code": "A", "stock_name": "甲", "direction": "UP", "confidence": 0.6,
+             "prediction_date": "2026-12-09", "target_date": "2026-12-10",
+             "trend_gap": 0.1, "trend_ma50": "up"},
+            {"stock_code": "B", "stock_name": "乙", "direction": "UP", "confidence": 0.6,
+             "prediction_date": "2026-12-07", "target_date": "2026-12-08",
+             "trend_gap": 0.05, "trend_ma50": "up"},
+        ]
+        html = build_report.build(rows, "2026-12-09 10:00", "2026-12-10",
+                                  reference="2026-12-09")
+        self.assertIn("（滞后）", html)
 
 
 if __name__ == "__main__":

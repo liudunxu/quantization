@@ -210,7 +210,8 @@ class StockDataFetcher:
                     best = (last, df, provider.name)
                 if as_of is None or last >= pd.Timestamp(as_of):
                     logger.info(
-                        f"[StockDataFetcher] Success with {provider.name} ({len(df)} rows)"
+                        f"[StockDataFetcher] Success with {provider.name} ({len(df)} rows) "
+                        f"{stock_code} last={last.date()} as_of={as_of}"
                     )
                     return df
                 logger.warning(

@@ -182,19 +182,6 @@ def regime_banner(regime):
     )
 
 
-def reference_session(now_cst):
-    """Latest COMPLETED session: before 16:00 Beijing (HK close) it is yesterday.
-
-    Per-stock last-bar dates differ across providers; anchoring to a common
-    reference stops a 1-day horizon from 'predicting' an already-elapsed day.
-    """
-    import pandas as pd
-    d = pd.Timestamp(now_cst.date())
-    if now_cst.hour < 16:
-        d -= pd.tseries.offsets.BDay(1)
-    return d.strftime("%Y-%m-%d")
-
-
 def load_rows(src):
     """Parse scan output; tolerate stray library prints around the JSON array."""
     try:
@@ -356,11 +343,9 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                 factors = "；".join((r.get("bullish_factors") or [])[:2]) if d == "UP" \
                     else "；".join((r.get("bearish_factors") or [])[:2])
             code, name = r.get("stock_code", ""), r.get("stock_name", "")
-            # data-source lag: anchor to the common completed session
+            # data-source lag: anchor to the freshest bar any source returned
             pd_ = r.get("prediction_date") or ""
-            stale = ""
-            if reference and pd_ and pd_ != reference:
-                stale = "（滞后）" if pd_ < reference else "（盘中）"
+            stale = "（滞后）" if reference and pd_ and pd_ < reference else ""
             gap = r.get("trend_gap")
             trend = r.get("trend_ma50")
             if gap is not None:
@@ -394,8 +379,7 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             "故仅作参考。请勿把「置信度」当作上涨概率。</div>"
             "<div class='legend'>「实测 1 日命中率」= 该指标历史信号方向与次日涨跌一致的比例，"
             "来自持久化信号台账（样本 ≥30 才显示命中率）。"
-            "标「滞后」的行数据未更新到最近收盘、标「盘中」的行含未完成当日 bar，"
-            "两者预测日都不对齐，不作为当日参考。</div>"
+            "标「滞后」的行数据未更新到最新收盘，其预测日早于基准，不作为当日参考。</div>"
             "<table><thead><tr>"
             "<th data-i='0'>代码</th><th data-i='1'>名称</th>"
             "<th data-i='2'>趋势方向（vs MA50）</th><th data-i='3'>20日动量</th>"
@@ -423,9 +407,12 @@ def main():
     cst = timezone(timedelta(hours=8))
     now = datetime.now(cst)
     generated = now.strftime("%Y-%m-%d %H:%M")
-    reference = reference_session(now)
+    # Data-driven anchor: the freshest bar any source returned. Clock-independent
+    # (CI runner clocks can skew); pre-open runs all agree on yesterday's close.
+    reference = max((r.get("prediction_date", "") for r in rows), default="")
     import pandas as pd
-    target = (pd.Timestamp(reference) + pd.tseries.offsets.BDay(1)).strftime("%Y-%m-%d")
+    target = ((pd.Timestamp(reference) + pd.tseries.offsets.BDay(1)).strftime("%Y-%m-%d")
+              if reference else "")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     regime = None
