@@ -469,7 +469,8 @@ def run_prediction(
         # measured: per-stock rule selection beats a uniform MA50 call by ~1-1.5pp
         # out of sample in both halves. HK stays on the MA50 baseline (unstable).
         from src.predictors.per_stock_strategy import select_rule
-        rule, direction = select_rule(df)
+        rule, direction, rule_hit = select_rule(df)
+        prediction["rule_hit_rate"] = rule_hit
         if rule and direction:
             prediction["direction"] = "UP" if direction > 0 else "DOWN"
             prediction["strategy_rule"] = rule

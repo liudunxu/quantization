@@ -385,6 +385,8 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             else:
                 trend_str, trend_cls, trend_v = "-", "NEUTRAL", -999
             m20 = r.get("momentum_20d")
+            hit = r.get("rule_hit_rate")
+            hit_str = f"{hit:.0%}" if hit is not None else "-"
             m20_str = f"{m20 * 100:+.1f}%" if m20 is not None else "-"
             m20_cls = "UP" if (m20 or 0) > 0 else "DOWN"
             m20_v = m20 if m20 is not None else -999
@@ -393,6 +395,7 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                 f"<td data-v='{name}' class='name'>{name}{stale}</td>"
                 f"<td data-v='{trend_v}' class='{trend_cls}'>{trend_str}</td>"
                 f"<td data-v='{m20_v}' class='{m20_cls}'>{m20_str}</td>"
+                f"<td data-v='{hit if hit is not None else -1}'>{hit_str}</td>"
                 f"<td data-v='{price if price is not None else -1}'>{price_str}</td>"
                 f"<td class='factors'>{factors}</td></tr>"
             )
@@ -405,13 +408,15 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             "<div class='legend'>个股方向以<b>趋势（价格 vs MA50）</b>为主：实测 1 日命中率约 52%，"
             "仅略高于随机；<b>ML 方向约 50%</b>（≈抛硬币），信号一致或高置信筛选也未能稳定提高命中率，"
             "故仅作参考。请勿把「置信度」当作上涨概率。</div>"
+            "<div class='legend'>「该股实测」= 该股自选规则在历史前 60% 的 1 日命中率（样本外优于统一 MA50 约 1–1.5pp，覆盖率随之下降），"
+            "命中率低的行可减少参考。</div>"
             "<div class='legend'>「实测 1 日命中率」= 该指标历史信号方向与次日涨跌一致的比例，"
             "来自持久化信号台账（样本 ≥30 才显示命中率）。"
             "标「滞后」的行数据未更新到最新收盘，其预测日早于基准，不作为当日参考。</div>"
             "<table><thead><tr>"
             "<th data-i='0'>代码</th><th data-i='1'>名称</th>"
             "<th data-i='2'>趋势方向（vs MA50）</th><th data-i='3'>20日动量</th>"
-            "<th data-i='4'>现价</th>"
+            "<th data-i='4'>该股实测</th><th data-i='5'>现价</th>"
             "<th>主要因素</th>"
             "</tr></thead><tbody>" + "".join(body) + "</tbody></table>"
         )

@@ -23,12 +23,12 @@ def _df(n=300):
 
 class TestSelectRule(unittest.TestCase):
     def test_returns_rule_and_direction(self):
-        rule, direction = select_rule(_df())
+        rule, direction, _hit = select_rule(_df())
         self.assertIn(rule, ("ma20", "ma50", "mom20", "rsi_rev", "macd", "bb", "atr_hi"))
         self.assertIn(direction, (-1, 0, 1))
 
     def test_short_history_falls_back(self):
-        rule, direction = select_rule(_df(40))
+        rule, direction, _hit = select_rule(_df(40))
         self.assertIsNone(rule)
         self.assertIsNone(direction)
 
