@@ -1,5 +1,7 @@
 """Signal ledger: immutable opinions, derived hit rates, sample-size gate."""
 
+import argparse
+import json
 import sys
 import tempfile
 import unittest
@@ -119,6 +121,59 @@ class TestReview(unittest.TestCase):
     def test_no_calls_returns_none(self):
         from scripts.review import build_review
         self.assertIsNone(build_review([], {}))
+
+
+class TestMigrate(unittest.TestCase):
+    def _ledger(self, tmp):
+        p = Path(tmp) / "ledger.jsonl"
+        rows = [
+            {"date": "2026-12-07", "code": "X", "indicator": "_trend",
+             "direction": 1, "source": "live"},
+            {"date": "2026-12-08", "code": "X", "indicator": "_trend",
+             "direction": -1, "source": "live"},
+            {"date": "2026-12-08", "code": "X", "indicator": "ma",
+             "direction": 1, "source": "replay"},
+        ]
+        p.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+        return p
+
+    @staticmethod
+    def _args(path, source="live", dry_run=False):
+        return argparse.Namespace(path=str(path), source=source, dry_run=dry_run)
+
+    def test_refuses_without_supabase(self):
+        from scripts import signal_ledger as sl
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._ledger(tmp)
+            with mock.patch.object(sl, "_use_supabase", return_value=False), \
+                 self.assertRaises(SystemExit):
+                sl.cmd_migrate(self._args(p))
+
+    def test_writes_only_unseen_rows_of_the_requested_source(self):
+        from scripts import signal_ledger as sl
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._ledger(tmp)
+            stored = [{"date": "2026-12-07", "code": "X", "indicator": "_trend",
+                       "direction": 1}]
+            with mock.patch.object(sl, "_use_supabase", return_value=True), \
+                 mock.patch("src.data_providers.supabase_store.get_rows",
+                            return_value=stored), \
+                 mock.patch("src.data_providers.supabase_store.upsert_rows",
+                            return_value=1) as up:
+                sl.cmd_migrate(self._args(p))
+            written = up.call_args[0][1]
+            self.assertEqual([(r["date"], r["indicator"]) for r in written],
+                             [("2026-12-08", "_trend")])
+
+    def test_dry_run_writes_nothing(self):
+        from scripts import signal_ledger as sl
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._ledger(tmp)
+            with mock.patch.object(sl, "_use_supabase", return_value=True), \
+                 mock.patch("src.data_providers.supabase_store.get_rows", return_value=[]), \
+                 mock.patch("src.data_providers.supabase_store.upsert_rows") as up:
+                sl.cmd_migrate(self._args(p, dry_run=True))
+            self.assertFalse(up.called)
 
 
 class TestSupabaseBackend(unittest.TestCase):

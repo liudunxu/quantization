@@ -9,6 +9,7 @@ Commands:
     record   --signals signals.json          append today's emitted opinions
     backfill --days 250 --max-stocks 60      seed history by replaying the rules
     stats    --out signal_stats.json         evaluate completed windows, aggregate
+    migrate  --source live                    push the JSONL history into Supabase
 
 A rule's output on a past date IS the opinion it would have emitted that day, so
 backfill-by-replay is equivalent to having recorded it live.
@@ -45,6 +46,21 @@ def _use_supabase():
     return bool(os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_KEY"))
 
 
+def _read_file(path=LEDGER):
+    """Every opinion in the JSONL file, ignoring the configured backend."""
+    if not Path(path).exists():
+        return []
+    out = []
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line:
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+    return out
+
+
 def load_opinions(path=LEDGER, indicator=None):
     """All opinions, optionally narrowed to one indicator.
 
@@ -57,27 +73,16 @@ def load_opinions(path=LEDGER, indicator=None):
         if indicator:
             q += f"&indicator=eq.{indicator}"
         return get_rows("opinions", q)
-    if not Path(path).exists():
-        return []
-    out = []
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line:
-            try:
-                o = json.loads(line)
-            except ValueError:
-                continue
-            if indicator is None or o.get("indicator") == indicator:
-                out.append(o)
-    return out
+    out = _read_file(path)
+    if indicator is None:
+        return out
+    return [o for o in out if o.get("indicator") == indicator]
 
 
-def append_opinions(records, path=LEDGER):
-    """Append only unseen (date, code, indicator) keys; opinions are immutable."""
-    if not records:
-        return 0
+def _new_records(records, path=LEDGER):
+    """Records whose (date, code, indicator) key is not stored yet."""
     if _use_supabase():
-        from src.data_providers.supabase_store import get_rows, upsert_rows
+        from src.data_providers.supabase_store import get_rows
         # Only the dates being written need checking. Loading all 100k+ rows
         # just to dedup today's handful was wasteful — and before pagination
         # was fixed it only saw 1000 rows, so dedup silently failed.
@@ -85,17 +90,26 @@ def append_opinions(records, path=LEDGER):
         for d in sorted({r["date"] for r in records}):
             for o in get_rows("opinions", f"?date=eq.{d}"):
                 seen.add((o["date"], o["code"], o["indicator"]))
-        new = [r for r in records
-               if (r["date"], r["code"], r["indicator"]) not in seen]
-        return upsert_rows("opinions", new) if new else 0
-    seen = {(o["date"], o["code"], o["indicator"]) for o in load_opinions(path)}
-    new = [r for r in records
-           if (r["date"], r["code"], r["indicator"]) not in seen]
-    if new:
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as f:
-            for r in new:
-                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    else:
+        seen = {(o["date"], o["code"], o["indicator"]) for o in _read_file(path)}
+    return [r for r in records
+            if (r["date"], r["code"], r["indicator"]) not in seen]
+
+
+def append_opinions(records, path=LEDGER):
+    """Append only unseen (date, code, indicator) keys; opinions are immutable."""
+    if not records:
+        return 0
+    new = _new_records(records, path)
+    if not new:
+        return 0
+    if _use_supabase():
+        from src.data_providers.supabase_store import upsert_rows
+        return upsert_rows("opinions", new)
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        for r in new:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
     return len(new)
 
 
@@ -196,6 +210,34 @@ def cmd_backfill(args):
     print(f"backfilled {n} opinions from {len(records)} replayed")
 
 
+def cmd_migrate(args):
+    """Push the repo's JSONL history into Supabase (one-off backend cutover).
+
+    The Supabase ledger went live without migrating the existing file, so the
+    online hit rates and the daily review only ever saw the days recorded after
+    the cutover. Only unseen (date, code, indicator) keys are written, so
+    re-running is a no-op and a stored opinion is never overwritten.
+    """
+    if not _use_supabase():
+        raise SystemExit("SUPABASE_URL / SUPABASE_KEY not set; nothing to migrate to")
+    records = _read_file(args.path)
+    if args.source != "all":
+        records = [r for r in records
+                   if (r.get("source") or "unknown") == args.source]
+    records = [r for r in records
+               if r.get("date") and r.get("code") and r.get("indicator")]
+    dates = sorted({r["date"] for r in records})
+    span = f"{dates[0]}..{dates[-1]}" if dates else "-"
+    print(f"file rows: {len(records)} (source={args.source}, "
+          f"dates={len(dates)}, {span})")
+    new = _new_records(records, args.path)
+    print(f"not yet in Supabase: {len(new)}")
+    if args.dry_run or not new:
+        return
+    from src.data_providers.supabase_store import upsert_rows
+    print(f"migrated {upsert_rows('opinions', new)} opinions")
+
+
 def cmd_stats(args):
     opinions = load_opinions()
     if not opinions:
@@ -240,8 +282,13 @@ def main():
     p = sub.add_parser("stats")
     p.add_argument("--out", required=True)
     p.add_argument("--days", type=int, default=400)
+    p = sub.add_parser("migrate")
+    p.add_argument("--source", choices=("live", "replay", "all"), default="live")
+    p.add_argument("--path", default=str(LEDGER))
+    p.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
-    {"record": cmd_record, "backfill": cmd_backfill, "stats": cmd_stats}[args.cmd](args)
+    {"record": cmd_record, "backfill": cmd_backfill, "stats": cmd_stats,
+     "migrate": cmd_migrate}[args.cmd](args)
 
 
 if __name__ == "__main__":

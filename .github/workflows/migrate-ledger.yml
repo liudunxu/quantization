@@ -1,0 +1,43 @@
+name: Migrate signal ledger
+
+# 手动一次性：把仓库里的 JSONL 台账历史灌进 Supabase。
+#
+# Supabase 台账后端上线时没有迁移已有 JSONL，所以线上命中率表和每日复盘
+# 只看得到切换之后那几天。这里补齐历史；只写库里还没有的
+# (date, code, indicator) 键，已有记录不会被覆盖，重复执行是幂等的。
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "要迁移的来源"
+        type: choice
+        options:
+          - live
+          - replay
+          - all
+        default: live
+      dry_run:
+        description: "只报告将写入多少条，不实际写入"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Migrate ledger
+        run: |
+          python scripts/signal_ledger.py migrate --source "${{ inputs.source }}" ${{ inputs.dry_run && '--dry-run' || '' }}
