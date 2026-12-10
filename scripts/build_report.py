@@ -119,7 +119,7 @@ TEMPLATE = """<!DOCTYPE html>
   const table = document.querySelector('table');
   if (!table) return;
   const ths = table.querySelectorAll('th[data-i]');
-  let sortI = 2, desc = true;  // 默认: 趋势MA50强度降序（实测比ML更准）
+  let sortI = 3, desc = true;  // 默认: 趋势MA50强度降序（实测比ML更准）
   function apply() {{
     const tbody = table.tBodies[0];
     const rows = Array.from(tbody.rows);
@@ -353,8 +353,6 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
         body = []
         for r in rows:
             d = (r.get("direction") or "NEUTRAL").upper()
-            price = r.get("current_price")
-            price_str = f"{price:.2f}" if price is not None else "-"
             det = (r.get("bullish_details") if d == "UP"
                    else r.get("bearish_details")) or []
             if det:
@@ -374,6 +372,8 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                 factors = "；".join((r.get("bullish_factors") or [])[:2]) if d == "UP" \
                     else "；".join((r.get("bearish_factors") or [])[:2])
             code, name = r.get("stock_code", ""), r.get("stock_name", "")
+            direction = "看涨" if (r.get("direction") or "").upper() == "UP" else (
+                "看跌" if (r.get("direction") or "").upper() == "DOWN" else "中性")
             # data-source lag: anchor to the freshest bar any source returned
             pd_ = r.get("prediction_date") or ""
             stale = "（滞后）" if reference and pd_ and pd_ < reference else ""
@@ -394,10 +394,10 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             body.append(
                 f"<tr><td data-v='{code}'>{code}</td>"
                 f"<td data-v='{name}' class='name'>{name}{stale}</td>"
+                f"<td data-v='{d}' class='{d}'>{direction}</td>"
                 f"<td data-v='{trend_v}' class='{trend_cls}'>{trend_str}</td>"
                 f"<td data-v='{m20_v}' class='{m20_cls}'>{m20_str}</td>"
                 f"<td data-v='{hit if hit is not None else -1}'>{hit_str}</td>"
-                f"<td data-v='{price if price is not None else -1}'>{price_str}</td>"
                 f"<td class='factors'>{factors}</td></tr>"
             )
         table = (
@@ -415,9 +415,9 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             "来自持久化信号台账（样本 ≥30 才显示命中率）。"
             "标「滞后」的行数据未更新到最新收盘，其预测日早于基准，不作为当日参考。</div>"
             "<table><thead><tr>"
-            "<th data-i='0'>代码</th><th data-i='1'>名称</th>"
-            "<th data-i='2'>趋势方向（vs MA50）</th><th data-i='3'>20日动量</th>"
-            "<th data-i='4'>该股实测</th><th data-i='5'>现价</th>"
+            "<th data-i='0'>代码</th><th data-i='1'>名称</th><th data-i='2'>方向</th>"
+            "<th data-i='3'>趋势方向（vs MA50）</th><th data-i='4'>20日动量</th>"
+            "<th data-i='5'>该股实测</th>"
             "<th>主要因素</th>"
             "</tr></thead><tbody>" + "".join(body) + "</tbody></table>"
         )

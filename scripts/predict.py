@@ -414,6 +414,16 @@ def run_prediction(
 
     prediction = (ensemble_predictor.predict(model, df, current_price, fast_mode=fast_mode)
                   if model is not None else {})
+    # Technical factors are independent of the ML model and must still be emitted
+    # even though the model itself is removed.
+    try:
+        from src.predictors.technical_signals import TechnicalSignalGenerator
+        tech = TechnicalSignalGenerator().analyze(df, fast_mode=fast_mode)
+        for k in ("bullish_factors", "bearish_factors",
+                  "bullish_details", "bearish_details"):
+            prediction[k] = tech.get(k, [])
+    except Exception:
+        pass
 
     prediction["stock_code"] = code
     prediction["market"] = market
