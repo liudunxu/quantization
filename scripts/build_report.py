@@ -72,6 +72,10 @@ TEMPLATE = """<!DOCTYPE html>
   .grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; }}
   .kv {{ background:var(--bg); border-radius:8px; padding:10px 12px; }}
   .kv .k {{ color:var(--muted); font-size:12px; margin-bottom:4px; }}
+  .kv.buy {{ border-left:3px solid var(--up); background:rgba(246,70,93,.08); }}
+  .kv.sell {{ border-left:3px solid var(--down); background:rgba(46,189,133,.08); }}
+  .kv .k.buy {{ color:var(--up); font-weight:700; }}
+  .kv .k.sell {{ color:var(--down); font-weight:700; }}
   .kv .v {{ font-size:16px; font-weight:600; }}
   th:first-child, td:first-child {{ position:sticky; left:0; background:var(--card); }}
   @media (max-width:600px) {{
@@ -365,7 +369,7 @@ def top_picks_card(rows):
         mom = r.get("momentum_20d")
         gap_str = f"MA50 {gap:+.1%}" if gap is not None else "-"
         mom_str = f"20日动量 {mom:+.1%}" if mom is not None else "-"
-        return (f"<div class='kv'><div class='k'>{side} · {r['stock_code']} "
+        return (f"<div class='kv {side}'><div class='k {side}'>{side} · {r['stock_code']} "
                 f"{html.escape(r.get('stock_name', ''))}</div>"
                 f"<div class='v'>{gap_str} · {mom_str} · {hit_str}</div>"
                 f"<div class='why'>原因：{html.escape(why)}</div></div>")
