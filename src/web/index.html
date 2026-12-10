@@ -4,9 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>股票预测系统</title>
-<meta name="description" content="开盘前预测当日涨跌方向 · 单股预测与批量扫描 · A股/港股/美股">
+<meta name="description" content="开盘前预测涨跌方向 · 单股预测与批量扫描 · A股/港股/美股 · 仅供研究，方向命中率约 52%（≈随机）">
 <meta property="og:title" content="股票预测系统">
-<meta property="og:description" content="开盘前预测当日涨跌方向 · 单股预测与批量扫描">
+<meta property="og:description" content="开盘前预测涨跌方向 · 单股预测与批量扫描 · 仅供研究，方向命中率约 52%（≈随机）">
 <meta property="og:image" content="https://stock.zkwatcher.top/share.png">
 <meta name="theme-color" content="#0f1419">
 <meta name="color-scheme" content="dark">
@@ -125,7 +125,7 @@
 <div class="container">
   <header>
     <h1>📈 股票预测系统</h1>
-    <span class="sub">CatBoost 集成模型 · A股 / 港股 / 美股 · 开盘前基于最新收盘预测当日涨跌方向（可于今日开盘执行）· 仅供研究参考，不构成投资建议</span>
+    <span class="sub">趋势信号（价格 vs MA50）+ 逐股规则 · A股 / 港股 / 美股 · 开盘前基于最新收盘预测目标日涨跌方向（可于该日开盘执行）· 方向命中率约 52%（≈随机），仅供研究参考，不构成投资建议</span>
   </header>
 
   <div id="regime-banner"></div>
@@ -142,8 +142,8 @@
         <input type="text" id="code" list="stock-list" placeholder="股票代码，如 0700.HK / 600036.SH / AAPL" value="0700.HK">
         <datalist id="stock-list"></datalist>
         <select id="mode">
-          <option value="quick" selected>快速（缓存模型，秒级）</option>
-          <option value="full">完整（重新训练，较慢）</option>
+          <option value="quick" selected>标准（与每日信号页同源）</option>
+          <option value="full">完整（重取数据重算，较慢）</option>
         </select>
         <button id="btn-predict">预测</button>
       </div>
@@ -173,7 +173,7 @@
     </div>
     <div class="card hidden" id="batch-result-card">
       <div style="color:var(--muted);font-size:12px;margin-bottom:10px;line-height:1.6">
-        方向 = 基于各股最新收盘、预测当日（"预测日"列）的涨跌；开盘前生成，可于今日开盘执行。点击表头排序，点击行看明细。
+        方向 = 基于各股最新收盘、预测「预测日」列的涨跌；开盘前生成，可于该日开盘执行。「趋势强度」是价格偏离自身 MA50 的幅度，<b>不是上涨概率</b>（方向信号实测命中率约 52%，≈随机）。点击表头排序，点击行看明细。
       </div>
       <table id="batch-table">
         <thead>
@@ -181,7 +181,7 @@
             <th data-sort="stock_code">代码</th>
             <th data-sort="stock_name">名称</th>
             <th data-sort="direction">方向</th>
-            <th data-sort="confidence">置信度 ↓</th>
+            <th data-sort="confidence">趋势强度（非概率） ↓</th>
             <th data-sort="current_price">现价</th>
             <th data-sort="target_date">预测日</th>
           </tr>
@@ -233,6 +233,10 @@ async function loadWatchlist() {
 }
 renderChips();
 loadWatchlist();
+{ // deep link: /?code=0700.HK opens that stock directly
+  const urlCode = new URLSearchParams(location.search).get("code");
+  if (urlCode) $("#code").value = urlCode.trim().toUpperCase();
+}
 
 async function loadRegime() {
   try {
@@ -281,7 +285,13 @@ async function api(path) {
     const resp = await fetch(path, { headers: headers(), signal: ctrl.signal });
     if (!resp.ok) {
       let detail = resp.statusText;
-      try { detail = (await resp.json()).detail || detail; } catch {}
+      try {
+        const body = await resp.json();
+        detail = body.detail || body.error || detail;
+      } catch {}
+      if (resp.status === 403) {
+        detail += "（该实例启用了密钥保护，请在上方「高级设置」填写 API 密钥）";
+      }
       throw new Error(`HTTP ${resp.status}: ${detail}`);
     }
     return await resp.json();
@@ -329,13 +339,13 @@ function renderResult(r) {
         <span style="color:var(--muted);font-size:13px">趋势强度（非概率）</span>
         <span style="font-size:20px;font-weight:700;margin-left:8px">${fmtPct(r.confidence)}</span>
         <div class="conf-bar"><div class="conf-fill" style="width:${(r.confidence||0)*100}%"></div></div>
-        <div class="why" style="margin:8px 0 0">实测：趋势信号 1 日命中率约 52%；ML 模型已移除（实测约 50%，≈抛硬币）；「趋势强度」不是上涨概率，信号一致或高置信筛选也未能稳定提高命中率。命中率未扣交易成本。</div>
+        <div class="why" style="margin:8px 0 0">实测：趋势信号 1 日命中率约 52%；ML 模型已从方向路径移除（实测约 50%，≈抛硬币）；「趋势强度」是价格偏离自身 MA50 的幅度，<b>不是上涨概率</b>，信号一致或高置信筛选也未能稳定提高命中率。命中率未扣交易成本。</div>
       </div>
       <div class="grid">
         <div class="kv"><div class="k">现价</div><div class="v">${r.current_price != null ? Number(r.current_price).toFixed(2) : "-"}</div></div>
         <div class="kv"><div class="k">数据截至 → 预测日</div><div class="v" style="font-size:14px">${r.prediction_date || "-"} → ${r.target_date || "-"}</div></div>
-        <div class="kv"><div class="k">支撑 / 阻力</div><div class="v" style="font-size:14px">${r.support ? Number(r.support).toFixed(2) : "-"} / ${r.resistance ? Number(r.resistance).toFixed(2) : "-"}</div></div>
-        <div class="kv"><div class="k">模型准确率</div><div class="v">${fmtPct(r.model_accuracy)}</div></div>
+        <div class="kv"><div class="k">方向来源</div><div class="v" style="font-size:14px">${r.strategy_rule ? "规则 " + r.strategy_rule : "价格 vs MA50"}</div></div>
+        <div class="kv"><div class="k">计算时间</div><div class="v" style="font-size:14px">${r.computed_at || "-"}${r.from_cache ? "（缓存）" : ""}</div></div>
       </div>
       <div class="section-title">趋势信号（实测对单股方向比 ML 更准）</div>
       <div class="grid">
@@ -343,9 +353,8 @@ function renderResult(r) {
         <div class="kv"><div class="k">20日动量</div><div class="v ${dirClass((r.momentum_20d_dir||"").toUpperCase())}">${r.momentum_20d!=null?(r.momentum_20d*100).toFixed(1)+"%":"-"}</div></div>
       </div>
       <div class="grid">
-        <div class="kv"><div class="k">技术面</div><div class="v ${dirClass(r.technical_direction)}">${dirText(r.technical_direction)}</div></div>
-        <div class="kv"><div class="k">市场状态</div><div class="v" style="font-size:14px">${r.market_regime || "-"}</div></div>
-        <div class="kv"><div class="k">ADX / 均线</div><div class="v" style="font-size:14px">${r.adx ? Number(r.adx).toFixed(0) : "-"} / ${r.ma_arrangement || "-"}</div></div>
+        <div class="kv"><div class="k">技术面（指标多数票，仅参考）</div><div class="v ${dirClass(r.technical_direction)}">${dirText(r.technical_direction)}</div></div>
+        <div class="kv"><div class="k">技术面一致度</div><div class="v">${fmtPct(r.technical_confidence)}</div></div>
       </div>
       <div class="grid">
         <div><div class="section-title">看涨因素</div><ul class="factors bull">${factors(r.bullish_factors, r.bullish_details) || "<li>无</li>"}</ul></div>
@@ -364,7 +373,7 @@ async function predict() {
   btn.disabled = true;
   $("#single-status").className = "status";
   $("#single-status").textContent = full
-    ? "完整模式：重新训练模型，可能需要 1-2 分钟（免费服务器冷启动更慢）…"
+    ? "完整模式：重新拉取数据并重算，可能需要 1-2 分钟（免费服务器冷启动更慢）…"
     : "预测中…（免费服务器休眠时首次请求需 30-60 秒唤醒）";
   try {
     const path = full
@@ -372,10 +381,13 @@ async function predict() {
       : `/predict/quick?stock=${encodeURIComponent(code)}`;
     const r = await api(path);
     renderResult(r);
+    history.replaceState(null, "", "?code=" + encodeURIComponent(code));
     $("#single-status").textContent = "";
   } catch (e) {
     $("#single-status").className = "status error";
-    $("#single-status").textContent = "预测失败: " + e.message;
+    $("#single-status").textContent = e.name === "AbortError"
+      ? "请求超时（免费服务器冷启动可能需要 30-60 秒），请重试。"
+      : "预测失败: " + e.message;
   } finally { btn.disabled = false; }
 }
 $("#btn-predict").addEventListener("click", predict);
@@ -398,15 +410,18 @@ async function scan() {
     try {
       const resp = await api(`/predict/batch?stocks=${encodeURIComponent(chunk.join(","))}&fast_mode=true`);
       for (const r of resp.results || []) {
-        if (r.error) { batchRows.push({ stock_code: r.stock_code, stock_name: "错误: " + r.error, direction: "NEUTRAL", confidence: -1 }); continue; }
+        if (r.error) { batchRows.push({ stock_code: r.stock_code, stock_name: r.error, direction: "NEUTRAL", confidence: -1, failed: true }); continue; }
         batchRows.push(r);
       }
     } catch (e) {
-      chunk.forEach(c => batchRows.push({ stock_code: c, stock_name: "错误: " + e.message, direction: "NEUTRAL", confidence: -1 }));
+      chunk.forEach(c => batchRows.push({ stock_code: c, stock_name: e.message, direction: "NEUTRAL", confidence: -1, failed: true }));
     }
     renderBatch();
   }
-  $("#batch-status").textContent = `完成，共 ${batchRows.length} 只（点击行查看详情）`;
+  const failed = batchRows.filter(r => r.failed).length;
+  $("#batch-status").textContent = `完成，共 ${batchRows.length} 只`
+    + (failed ? `，其中 ${failed} 只失败（数据源或超时问题，非中性观点）` : "")
+    + "（点击行查看详情）";
   btn.disabled = false;
 }
 $("#btn-scan").addEventListener("click", scan);
@@ -419,7 +434,7 @@ function renderBatch() {
   });
   // header sort feedback (arrows) so clicking is visibly responsive
   const labels = {stock_code:"代码", stock_name:"名称", direction:"方向",
-                  confidence:"置信度", current_price:"现价", target_date:"预测日"};
+                  confidence:"趋势强度（非概率）", current_price:"现价", target_date:"预测日"};
   document.querySelectorAll("#batch-table th").forEach(th => {
     const key = th.dataset.sort;
     if (!key) return;
@@ -429,7 +444,7 @@ function renderBatch() {
     <tr class="clickable" data-code="${r.stock_code || ""}">
       <td>${r.stock_code || ""}</td>
       <td>${r.stock_name || ""}</td>
-      <td class="${dirClass(r.direction)}">${dirText(r.direction)}</td>
+      <td class="${r.failed ? "dir-NEUTRAL" : dirClass(r.direction)}">${r.failed ? "失败" : dirText(r.direction)}</td>
       <td>${r.confidence >= 0 ? fmtPct(r.confidence) : "-"}</td>
       <td>${r.current_price != null ? Number(r.current_price).toFixed(2) : "-"}</td>
       <td>${r.target_date || "-"}</td>

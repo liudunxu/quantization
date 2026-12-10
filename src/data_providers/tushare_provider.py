@@ -82,6 +82,25 @@ class TushareProvider(BaseDataProvider):
             return f"{code_clean}.HK", "HK.{code_clean}"
         return stock_code, None
 
+    def _fetch_hk_daily_adj(
+        self, ts_code: str, start_date: str, end_date: str
+    ) -> pd.DataFrame:
+        """Fetch forward-adjusted HK daily bars.
+
+        tushare's `hk_daily` endpoint is explicitly unadjusted and has no
+        `adj` parameter, so it is unusable for a qfq series. `hk_daily_adj`
+        returns the adjusted series together with its adjustment factor.
+        """
+        if self._pro is None:
+            logger.warning(
+                "[%s] no tushare token configured; cannot fetch HK adjusted bars",
+                self.name,
+            )
+            return pd.DataFrame()
+        return self._pro.hk_daily_adj(
+            ts_code=ts_code, start_date=start_date, end_date=end_date
+        )
+
     def fetch(
         self,
         stock_code: str,
@@ -109,11 +128,24 @@ class TushareProvider(BaseDataProvider):
                     pd.Timestamp.today() - pd.Timedelta(days=days * 2)
                 ).strftime("%Y%m%d")
 
-                if "HK" in stock_code:
-                    # HK stock
-                    df = ts.hk_daily(
-                        ts_code=ts_code, start_date=start_date, end_date=end_date
-                    )
+                if "HK" in stock_code.upper():
+                    # HK stock. hk_daily is unadjusted (未复权) and exposes no
+                    # adj parameter, so it can never feed a qfq series.
+                    # hk_daily_adj is the forward-adjusted HK daily
+                    # (close * adj_factor == qfq close); when it is
+                    # unavailable the frame stays empty so the caller
+                    # degrades to the next HK source instead of silently
+                    # mixing unadjusted prices into the series.
+                    df = self._fetch_hk_daily_adj(ts_code, start_date, end_date)
+                    if df is None or df.empty:
+                        logger.warning(
+                            "[%s] HK forward-adjusted daily unavailable for %s; "
+                            "returning empty so the caller falls back to "
+                            "the next source",
+                            self.name,
+                            stock_code,
+                        )
+                        return pd.DataFrame()
                 else:
                     # A-share
                     df = ts.pro_bar(

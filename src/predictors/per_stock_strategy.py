@@ -49,10 +49,11 @@ def select_rule(df, min_samples=MIN_SAMPLES):
     if n < 100:
         return None, None, None
     ytr = y.iloc[: int(n * 0.6)]
+    # Build every rule once (the old code built the whole set twice).
+    rules = _rules(s, df["open"].astype(float), df["high"].astype(float),
+                   df["low"].astype(float), df["volume"].astype(float))
     best, best_acc = None, -1.0
-    for name, sig0 in _rules(df["close"].astype(float), df["open"].astype(float),
-                             df["high"].astype(float), df["low"].astype(float),
-                             df["volume"].astype(float)).items():
+    for name, sig0 in rules.items():
         sig = pd.Series(sig0, index=s.index).reindex(ytr.index)
         mtr = (sig != 0) & ytr.notna()
         if mtr.sum() < min_samples:
@@ -61,8 +62,6 @@ def select_rule(df, min_samples=MIN_SAMPLES):
         if acc > best_acc:
             best, best_acc = name, acc
     if best is None:
-        return None, None, None, None
-    sig = pd.Series(_rules(s, df["open"].astype(float), df["high"].astype(float),
-                           df["low"].astype(float), df["volume"].astype(float))[best],
-                    index=s.index)
+        return None, None, None
+    sig = pd.Series(rules[best], index=s.index)
     return best, int(sig.iloc[-1]), best_acc

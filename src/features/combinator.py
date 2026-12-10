@@ -16,6 +16,11 @@ from .technical import TechnicalFeatures
 
 logger = logging.getLogger(__name__)
 
+# Feature blocks whose calendar is not the trading calendar. Their columns
+# are forward filled after the merge so trading days without a matching
+# calendar row keep the last known value.
+FILL_FORWARD_BLOCKS = frozenset({"industry", "sentiment", "company_events"})
+
 
 def _normalize_dates(frame: pd.DataFrame) -> pd.DataFrame:
     """Make the date column tz-naive midnight so frames from different
@@ -119,15 +124,47 @@ class FeatureCombinator:
             ("alpha", "_alpha", ["stock_code", "date"]),
             ("company_events", "_events", ["stock_code", "date"]),
         ]
+        ffill_columns = []
         for name, suffix, exclude in merge_specs:
             frame = features.get(name)
             if frame is None or frame.empty or "date" not in frame.columns:
                 continue
             cols = [c for c in frame.columns if c not in exclude]
             frame = _normalize_dates(frame[["date"] + cols])
+            existing = set(combined.columns)
             combined = combined.merge(
                 frame, on="date", how="left", suffixes=("", suffix)
             )
+            if name in FILL_FORWARD_BLOCKS:
+                for col in cols:
+                    # A merged column keeps its own name unless it collided
+                    # with an existing one (then it carries the suffix).
+                    merged_col = col + suffix if col in existing else col
+                    if merged_col in combined.columns:
+                        ffill_columns.append(merged_col)
+
+        # Industry / sentiment / event blocks are built on a calendar day
+        # grid while the price frame is a trading calendar, so a trading day
+        # can miss its calendar row (or a US market holiday leaves the
+        # sector proxy without a bar). Forward fill carries the last known
+        # value into those rows. Strictly forward: a value observed later
+        # is never pushed back into earlier rows, and nothing is carried
+        # past the last observation of its block.
+        if ffill_columns:
+            if not combined["date"].is_monotonic_increasing:
+                combined = combined.sort_values("date").reset_index(drop=True)
+            for col in dict.fromkeys(ffill_columns):
+                if col not in combined.columns:
+                    continue
+                observed = combined[col].notna()
+                if not observed.any():
+                    continue
+                # Fill strictly between the observations of this column:
+                # rows before the first and after the last observation
+                # stay empty, so nothing is extrapolated forward.
+                last_observed = combined.loc[observed, "date"].max()
+                within = combined["date"] <= last_observed
+                combined.loc[within, col] = combined.loc[within, col].ffill()
 
         gc.collect()
 

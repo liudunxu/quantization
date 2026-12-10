@@ -9,33 +9,75 @@ reproducible across CI runners.
 Read path: get_bars() returns stored rows; the caller compares the stored
 latest date with its reference session and only fetches the gap.
 Write path: upsert_bars() is idempotent on (code, date).
+
+Pagination matters: PostgREST caps a single response (1000 rows by default).
+An unpaginated read silently returned only the OLDEST page, so a stock with
+more than 1000 stored bars looked years stale and the store stopped saving
+fetches — and the signal ledger's hit rates were computed from a 1000-row
+slice of 100k+ opinions.
 """
 
 import json
+import logging
 import os
+import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 
+logger = logging.getLogger(__name__)
+
 TABLE = "bars"
 KEY = os.environ.get("SUPABASE_KEY", "")
 BASE = os.environ.get("SUPABASE_URL", "").rstrip("/")
 
+PAGE = 1000   # PostgREST's default per-response row cap
+CHUNK = 500   # rows per write request
+RETRYABLE = (429, 500, 502, 503, 504)
 
-def _req(method, path, body=None):
+
+def _req(method, path, body=None, retries=2):
     if not BASE or not KEY:
         raise RuntimeError("SUPABASE_URL / SUPABASE_KEY not set")
-    req = urllib.request.Request(
-        f"{BASE}/rest/v1/{path}", method=method,
-        data=json.dumps(body).encode() if body is not None else None,
-        headers={"apikey": KEY, "Authorization": f"Bearer {KEY}",
-                 "Content-Type": "application/json",
-                 "Prefer": "resolution=merge-duplicates"},
-    )
-    with urllib.request.urlopen(req, timeout=30) as r:
-        text = r.read().decode("utf-8", "replace")
-    return json.loads(text) if text else None
+    last_err = None
+    for attempt in range(retries + 1):
+        req = urllib.request.Request(
+            f"{BASE}/rest/v1/{path}", method=method,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"apikey": KEY, "Authorization": f"Bearer {KEY}",
+                     "Content-Type": "application/json",
+                     "Prefer": "resolution=merge-duplicates"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                text = r.read().decode("utf-8", "replace")
+            return json.loads(text) if text else None
+        except urllib.error.HTTPError as e:
+            if e.code not in RETRYABLE or attempt == retries:
+                raise
+            last_err = e
+        except (urllib.error.URLError, TimeoutError) as e:
+            if attempt == retries:
+                raise
+            last_err = e
+        logger.warning("supabase %s %s failed (%s); retry %d/%d",
+                       method, path, last_err, attempt + 1, retries)
+        time.sleep(1.5 * (attempt + 1))
+    raise last_err
+
+
+def _get_paged(path, page=PAGE):
+    """GET every row, following PostgREST's per-response row cap."""
+    out, offset = [], 0
+    sep = "&" if "?" in path else "?"
+    while True:
+        rows = _req("GET", f"{path}{sep}limit={page}&offset={offset}") or []
+        out.extend(rows)
+        if len(rows) < page:
+            return out
+        offset += page
 
 
 def get_bars(code, since=None):
@@ -43,7 +85,7 @@ def get_bars(code, since=None):
     q = f"{TABLE}?code=eq.{code}&order=date.asc"
     if since:
         q += f"&date=gt.{since}"
-    rows = _req("GET", q)
+    rows = _get_paged(q)
     if not rows:
         return pd.DataFrame()
     df = pd.DataFrame(rows)
@@ -52,14 +94,19 @@ def get_bars(code, since=None):
 
 
 def get_rows(table, query=""):
-    rows = _req("GET", f"{table}{query}")
-    return rows or []
+    """Rows of a table. An explicit `limit=` in the query means one page."""
+    q = f"{table}{query}"
+    if "limit=" in q:
+        return _req("GET", q) or []
+    return _get_paged(q)
 
 
 def upsert_rows(table, rows):
+    """Idempotent upsert, chunked so a large batch cannot blow the request size."""
     if not rows:
         return 0
-    _req("POST", table, rows)
+    for i in range(0, len(rows), CHUNK):
+        _req("POST", table, rows[i:i + CHUNK])
     return len(rows)
 
 
@@ -93,5 +140,4 @@ def upsert_bars(code, df, source="unknown"):
             "low": float(r["low"]), "close": float(r["close"]),
             "volume": float(r["volume"]), "source": source,
         })
-    _req("POST", TABLE, recs)
-    return len(recs)
+    return upsert_rows(TABLE, recs)

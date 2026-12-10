@@ -169,6 +169,21 @@ class StockDataFetcher:
         gap_days = max(30, days - len(stored))
         df = self._fetch_network(stock_code, gap_days, providers, as_of)
         if not df.empty:
+            # Stored bars can sit on an older forward-adjustment basis than a
+            # fresh fetch; concatenating them invents a fake jump at the seam.
+            from ..utils.cache import detect_adjustment_change
+
+            changed = detect_adjustment_change(stored, df)
+            if changed:
+                logger.warning(
+                    "[%s] stored bars are on a different adjustment basis "
+                    "(max deviation %.2f%% on %s) — refetching the full window",
+                    stock_code, changed["max_deviation"] * 100, changed["worst_date"],
+                )
+                full = self._fetch_network(stock_code, days + 20, providers, as_of)
+                if not full.empty:
+                    upsert_bars(stock_code, full, source="network")
+                    return full.tail(days).reset_index(drop=True)
             upsert_bars(stock_code, df, source="network")
             stored = (pd.concat([stored, df])
                       .drop_duplicates(subset=["date"], keep="last")

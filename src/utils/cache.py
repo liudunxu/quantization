@@ -14,6 +14,91 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
+# Relative close deviation that signals a changed adjustment (qfq) basis.
+# 0.5% is well above the rounding noise between vendors but far below the
+# 1-8% jump a re-based forward-adjusted series produces.
+ADJUSTMENT_TOLERANCE = 0.005
+
+
+def detect_adjustment_change(
+    cached_df: Optional[pd.DataFrame],
+    new_df: Optional[pd.DataFrame],
+    tolerance: float = ADJUSTMENT_TOLERANCE,
+) -> Optional[Dict[str, Any]]:
+    """Detect an adjustment-basis change between a cached and a fresh frame.
+
+    Forward-adjusted (qfq) prices are re-based after every dividend, so a
+    cached segment and a freshly fetched segment can sit on different
+    adjustment bases. Comparing the closes of the OVERLAPPING dates (the
+    dates both frames carry) exposes that: a relative deviation above
+    `tolerance` means the two frames cannot be concatenated without
+    inventing a fake price jump at the seam.
+
+    Returns None when the frames are consistent (or cannot be compared),
+    otherwise a dict describing the worst overlapping date.
+    """
+    if cached_df is None or new_df is None:
+        return None
+    if cached_df.empty or new_df.empty:
+        return None
+    if "date" not in cached_df.columns or "date" not in new_df.columns:
+        return None
+    if "close" not in cached_df.columns or "close" not in new_df.columns:
+        return None
+
+    try:
+        cached = cached_df[["date", "close"]].copy()
+        fresh = new_df[["date", "close"]].copy()
+        cached["date"] = pd.to_datetime(cached["date"])
+        fresh["date"] = pd.to_datetime(fresh["date"])
+        cached["close"] = pd.to_numeric(cached["close"], errors="coerce")
+        fresh["close"] = pd.to_numeric(fresh["close"], errors="coerce")
+        cached = cached.dropna(subset=["close"])
+        fresh = fresh.dropna(subset=["close"])
+        if cached.empty or fresh.empty:
+            return None
+
+        overlap = cached.merge(
+            fresh, on="date", how="inner", suffixes=("_cached", "_new")
+        )
+        if overlap.empty:
+            return None
+        overlap = overlap[overlap["close_cached"].abs() > 0]
+        if overlap.empty:
+            return None
+
+        if len(overlap) > 1:
+            # The freshest overlapping bar is dropped: it is the one most
+            # likely to be a live/intraday snapshot that the new fetch
+            # refreshed. A re-based history never shows up on that bar (it
+            # is always on the current basis), so dropping it costs no
+            # detection power. With a single overlapping date nothing can
+            # be dropped - that date is the seam itself and has to be
+            # judged.
+            newest = overlap["date"].max()
+            overlap = overlap[overlap["date"] < newest]
+            if overlap.empty:
+                return None
+
+        deviation = (
+            overlap["close_new"] / overlap["close_cached"] - 1.0
+        ).abs()
+        max_deviation = float(deviation.max())
+        if max_deviation <= tolerance:
+            return None
+
+        worst = overlap.loc[deviation.idxmax()]
+        return {
+            "max_deviation": max_deviation,
+            "overlap_rows": int(len(overlap)),
+            "worst_date": worst["date"],
+            "cached_close": float(worst["close_cached"]),
+            "new_close": float(worst["close_new"]),
+        }
+    except Exception as exc:  # never let a consistency check break the fetch
+        logger.debug("Adjustment check failed: %s", exc)
+        return None
+
 
 class SQLiteFeatureCache:
     """SQLite-based feature cache with fine-grained control."""
@@ -120,6 +205,22 @@ class SQLiteFeatureCache:
 
         if cached_df is None or cached_df.empty:
             # No cached data, just cache the new data
+            self.set(stock_code, feature_type, new_df, params)
+            return new_df
+
+        # A cached segment and a freshly fetched segment can sit on
+        # different qfq bases after a dividend. Splicing them would fake a
+        # price jump at the seam, so the cached segment is dropped instead.
+        change = detect_adjustment_change(cached_df, new_df)
+        if change is not None:
+            logger.warning(
+                "[%s] adjustment basis changed for %s (max deviation %.4f on %s); "
+                "dropping the cached segment",
+                feature_type,
+                stock_code,
+                change["max_deviation"],
+                pd.Timestamp(change["worst_date"]).date(),
+            )
             self.set(stock_code, feature_type, new_df, params)
             return new_df
 
@@ -551,6 +652,22 @@ class RedisFeatureCache:
             self.set(stock_code, feature_type, new_df, params)
             return new_df
 
+        # A cached segment and a freshly fetched segment can sit on
+        # different qfq bases after a dividend. Splicing them would fake a
+        # price jump at the seam, so the cached segment is dropped instead.
+        change = detect_adjustment_change(cached_df, new_df)
+        if change is not None:
+            logger.warning(
+                "[%s] adjustment basis changed for %s (max deviation %.4f on %s); "
+                "dropping the cached segment",
+                feature_type,
+                stock_code,
+                change["max_deviation"],
+                pd.Timestamp(change["worst_date"]).date(),
+            )
+            self.set(stock_code, feature_type, new_df, params)
+            return new_df
+
         combined = pd.concat([cached_df, new_df], ignore_index=True)
         if "date" in combined.columns:
             combined["date"] = pd.to_datetime(combined["date"])
@@ -770,6 +887,22 @@ class HybridCache:
         cached_df = self.get(stock_code, feature_type, params)
 
         if cached_df is None or cached_df.empty:
+            self.set(stock_code, feature_type, new_df, params)
+            return new_df
+
+        # A cached segment and a freshly fetched segment can sit on
+        # different qfq bases after a dividend. Splicing them would fake a
+        # price jump at the seam, so the cached segment is dropped instead.
+        change = detect_adjustment_change(cached_df, new_df)
+        if change is not None:
+            logger.warning(
+                "[%s] adjustment basis changed for %s (max deviation %.4f on %s); "
+                "dropping the cached segment",
+                feature_type,
+                stock_code,
+                change["max_deviation"],
+                pd.Timestamp(change["worst_date"]).date(),
+            )
             self.set(stock_code, feature_type, new_df, params)
             return new_df
 

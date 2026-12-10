@@ -75,7 +75,9 @@ flowchart LR
     A -->|未来未知| I[NaN 丢弃]
 ```
 
-- **硬门槛**：买入必须未来 `forward_days`(默认5) 日真实涨幅 > `threshold`(默认1%)；卖出对称。
+- **硬门槛**：买入必须未来 `forward_days` 日真实涨幅 > `threshold`；卖出对称。
+  当前生效配置是 `forward_days: 1`（**次日**）、`threshold: 0.01`（`configs/config.yaml`）；
+  函数签名默认值仍是 5 / 0.02，仅在直接调用 `create_labels` 时生效。
 - 当日指标（趋势/动量/大盘，合计 40%）**只能否决、不能发起**信号。
 - 未来未知的尾部行 → NaN 丢弃（不伪造成 HOLD）。
 - CatBoost / LightGBM / XGBoost **共用此函数**。
@@ -93,6 +95,10 @@ flowchart LR
 ---
 
 ## 5. 预测与信号融合（`src/predictors/ensemble_predictor.py`）
+
+> **⚠️ 本节描述的代码已不在预测链路中。** `scripts/predict.py` 里 `model = None`，
+> `EnsemblePredictor.predict()` 不会被调用；`src/models/*` 与本文件目前只被测试覆盖。
+> 线上方向逻辑见 §6。保留本节仅作历史参考。
 
 加权投票（**同源信号合并，避免重复计权**）：
 
@@ -113,12 +119,19 @@ flowchart LR
 
 ## 6. 预测入口（`scripts/predict.py` / `scripts/scan.py`）
 
-- **方向 = 趋势（价格 vs MA50）**。ML/CatBoost 已从方向路径移除：实测其方向准确率约 50%（≈抛硬币），
-  低于趋势的 ~52%，且每天重训 60+ 模型是 cron 不准时与数据源超时的主因。
-  因此不再训练/加载 ML 模型，`confidence` 改为趋势强度（**非上涨概率**）。
-- 训练/评估切分带 **purge**（剔除 forward_days 前视行）；评估按预测期收益打分。
-- 预测缓存 24h（含参数键）；`scan --slow` 真正重训。
-- 输出附带趋势信号 `trend_ma50` / `trend_gap` / `momentum_20d` 与预测窗口终点 `target_date`。
+- **方向**：A 股取该股历史命中最高的规则（`src/predictors/per_stock_strategy.py`，
+  在 MA20/MA50/20日动量/RSI/MACD/布林/ATR 中按前 60% 历史的 1 日命中率选一条，页面在方向下方显示规则名）；
+  港股/美股用 **价格 vs MA50**。ML/CatBoost 已从方向路径移除：实测其方向准确率约 50%（≈抛硬币），
+  低于趋势的 ~52%，且每天重训 60+ 模型是 cron 不准时与数据源超时的主因，因此不再训练/加载 ML 模型。
+- `confidence` = **价格偏离自身 MA50 的幅度**（`min(0.5+|gap|, 0.75)`，`confidence_basis="ma50_gap"`），**不是上涨概率**。
+- 交互页与每日页**同源**：`/predict/quick` 用 250 天窗口（逐股规则需 ≥100 样本），不再把窗口压到 90 天。
+- 预测缓存键含 `train_days`，`refresh=true` 绕过缓存，且**出现新 bar 即失效**（不再只靠 24h TTL）。
+- `target_date` 用真实交易日历（`src/utils/trading_calendar.py`），不再用 `BDay`（会落到节假日）。
+- `exclude_dates` 只做检测与日志，**不再从推理帧里删行** —— 否则最新 bar 被判为极端日时，
+  预测会悄悄挪到前一根 K 线而 `prediction_date` 仍显示"最新收盘"。
+- `scan.py --jobs N` 并发扫描（每日 CI 用 4）；批量预测同样并发，不再串行跑在单个 worker 里。
+- 输出附带趋势信号 `trend_ma50` / `trend_gap` / `momentum_20d`、技术面方向与一致度、
+  实际使用的规则 `strategy_rule`、计算时间 `computed_at` 与预测窗口终点 `target_date`。
 - 技术因素附带 `bullish_details` / `bearish_details`：指标名、重要程度（高/中/低）、一句话
   「为什么看这个指标」，每日页与 `api.json` 同源展示。
   **重要程度优先由实测决定**：台账样本 ≥30 时按 5 日命中率分档（≥55% 高 / 50–55% 中 / <50% 低），

@@ -4,7 +4,7 @@
 
 | 页面 | 地址 | 内容 |
 |------|------|------|
-| 交互应用 | https://quantization.onrender.com | 单股预测（ML 概率 + 趋势信号）、批量扫描、市场状态 + 建议仓位 |
+| 交互应用 | https://quantization.onrender.com | 单股预测（趋势信号 + 逐股规则）、批量扫描 |
 | 每日信号 | https://liudunxu.github.io/quantization | 交易日 06:30 自动更新：市场状态横幅 + 个股趋势强度排序 |
 
 > **先读 [docs/TRADING_LOGIC.md](docs/TRADING_LOGIC.md)**：当前生效逻辑 + 实测结论。
@@ -28,7 +28,7 @@ uv run python scripts/predict.py --serve
 ## 命令行
 
 ```bash
-# 单股预测（方向 + 置信度 + 趋势信号 + 预测窗口终点）
+# 单股预测（方向 + 趋势强度 + 趋势信号 + 预测窗口终点）
 python scripts/predict.py --stock 0700.HK
 python scripts/predict.py --stock 000001.SZ --output json
 
@@ -38,8 +38,8 @@ python scripts/predict.py --list cn
 python scripts/predict.py --index 000001
 
 # 扫描 watchlist（stocks.txt）
-python scripts/scan.py                      # 快速模式（用缓存模型）
-python scripts/scan.py --slow --top 100     # 重训模型
+python scripts/scan.py                      # 扫描 watchlist
+python scripts/scan.py --slow --jobs 4 --top 100   # 长窗口 + 4 并发（每日 CI 用法）
 python scripts/scan.py --zone hk --direction up --output json
 
 # 市场状态 + 建议仓位（等权篮子 vs MA50/100/200）
@@ -56,7 +56,7 @@ python scripts/build_report.py signals.json site/ market_regime.json
 | `/` | GET | Web 页面 |
 | `/health` | GET | 健康检查 |
 | `/predict` | GET | 股票预测（完整参数） |
-| `/predict/quick` | GET | 快速预测（缓存模型，~3s） |
+| `/predict/quick` | GET | 标准预测（250 天窗口，与每日页同源） |
 | `/predict/cache` | GET | 缓存的预测结果 |
 | `/predict/batch` | GET | 批量预测 |
 | `/stocks` | GET | 股票列表（按区域） |
@@ -70,11 +70,11 @@ python scripts/build_report.py signals.json site/ market_regime.json
 ## 每日信号页（GitHub Pages）
 
 `.github/workflows/daily-signals.yml` 每个交易日北京时间 06:30 自动：
-扫描 watchlist（重训模型）→ 算市场状态 → 生成静态页 → 发布到 Pages。
+扫描 watchlist（4 并发）→ 算市场状态 → 生成静态页 → 发布到 Pages。
 
 - 手动触发：`gh workflow run daily-signals.yml`
 - 页面顶部：**市场状态 + 建议仓位**（组合趋势风控，实测最稳优势）
-- 表格：按**趋势 MA50 强度**降序（实测对单股方向比 ML 更准），含 20 日动量、ML 方向/置信度
+- 表格：按**趋势 MA50 强度**降序，含方向及其来源规则、20 日动量、主要因素；数据日期与生成时间分开展示，过期会出红字提示
 - **AI 市场点评（可选）**：每次运行自动从 OpenRouter 免费模型里挑一个能用的，对当日信号做一段
   描述性总结（不预测涨跌、不给买卖建议）。无 key / 无可用模型 / 调用失败都会跳过，不阻塞报告。
   `api.json` 的 `commentary` 字段同步提供。
@@ -119,7 +119,7 @@ python scripts/build_report.py signals.json site/ market_regime.json
 ├── src/
 │   ├── data_providers/          # baostock / akshare / yfinance / openbb / tushare
 │   ├── features/                # 技术 / 基本面 / 市场 / 情绪 / 资金流 / alpha（200+ 维）
-│   ├── models/                  # create_labels + CatBoost / LightGBM / XGBoost + 集成
+│   ├── models/                  # create_labels + CatBoost / LightGBM / XGBoost + 集成（已不在预测链路）
 │   ├── predictors/              # EnsemblePredictor + 技术信号
 │   ├── pipelines/               # 数据 / 模型流水线
 │   ├── display/                 # 预测输出格式化

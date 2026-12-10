@@ -57,7 +57,7 @@ def main():
     ap.add_argument("--days", type=int, default=30)
     args = ap.parse_args()
 
-    opinions = load_opinions()
+    opinions = load_opinions(indicator="_trend")
     calls = [o for o in opinions if o.get("indicator") == "_trend"]
     closes = {}
     for c in sorted({o["code"] for o in calls}):

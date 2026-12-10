@@ -45,10 +45,18 @@ def _use_supabase():
     return bool(os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_KEY"))
 
 
-def load_opinions(path=LEDGER):
+def load_opinions(path=LEDGER, indicator=None):
+    """All opinions, optionally narrowed to one indicator.
+
+    The Supabase backend filters server-side: the table holds 100k+ rows and
+    review.py only needs the `_trend` rows.
+    """
     if _use_supabase():
         from src.data_providers.supabase_store import get_rows
-        return get_rows("opinions", "?order=date.asc")
+        q = "?order=date.asc"
+        if indicator:
+            q += f"&indicator=eq.{indicator}"
+        return get_rows("opinions", q)
     if not Path(path).exists():
         return []
     out = []
@@ -56,20 +64,33 @@ def load_opinions(path=LEDGER):
         line = line.strip()
         if line:
             try:
-                out.append(json.loads(line))
+                o = json.loads(line)
             except ValueError:
                 continue
+            if indicator is None or o.get("indicator") == indicator:
+                out.append(o)
     return out
 
 
 def append_opinions(records, path=LEDGER):
     """Append only unseen (date, code, indicator) keys; opinions are immutable."""
+    if not records:
+        return 0
+    if _use_supabase():
+        from src.data_providers.supabase_store import get_rows, upsert_rows
+        # Only the dates being written need checking. Loading all 100k+ rows
+        # just to dedup today's handful was wasteful — and before pagination
+        # was fixed it only saw 1000 rows, so dedup silently failed.
+        seen = set()
+        for d in sorted({r["date"] for r in records}):
+            for o in get_rows("opinions", f"?date=eq.{d}"):
+                seen.add((o["date"], o["code"], o["indicator"]))
+        new = [r for r in records
+               if (r["date"], r["code"], r["indicator"]) not in seen]
+        return upsert_rows("opinions", new) if new else 0
     seen = {(o["date"], o["code"], o["indicator"]) for o in load_opinions(path)}
     new = [r for r in records
            if (r["date"], r["code"], r["indicator"]) not in seen]
-    if new and _use_supabase():
-        from src.data_providers.supabase_store import upsert_rows
-        return upsert_rows("opinions", new)
     if new:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         with open(path, "a", encoding="utf-8") as f:
@@ -90,9 +111,14 @@ def opinions_from_signals(rows):
                 if d.get("key"):
                     out.append({"date": date, "code": code, "indicator": d["key"],
                                 "direction": direction, "source": "live"})
-        # the page's headline call (trend vs MA50), so the daily review can score
-        # what was actually published, not just the individual indicators
-        if r.get("trend_ma50") in ("up", "down"):
+        # The page's headline call, so the daily review scores what was actually
+        # published. A-shares publish the per-stock rule's direction, not MA50,
+        # so prefer the published direction and only fall back to trend_ma50.
+        pub = (r.get("direction") or "").upper()
+        if pub in ("UP", "DOWN"):
+            out.append({"date": date, "code": code, "indicator": "_trend",
+                        "direction": 1 if pub == "UP" else -1, "source": "live"})
+        elif r.get("trend_ma50") in ("up", "down"):
             out.append({"date": date, "code": code, "indicator": "_trend",
                         "direction": 1 if r["trend_ma50"] == "up" else -1,
                         "source": "live"})
@@ -189,10 +215,16 @@ def cmd_stats(args):
             print(f"  skip {c}: {str(e)[:60]}", file=sys.stderr)
     stats = aggregate(evaluate(opinions, closes))
     cst = timezone(timedelta(hours=8))
+    # Replayed opinions are recomputed from today's data, not what was emitted
+    # live that day — publish the split so the page can say so.
+    sources = {}
+    for o in opinions:
+        s = o.get("source") or "unknown"
+        sources[s] = sources.get(s, 0) + 1
     Path(args.out).write_text(json.dumps({
         "generated": datetime.now(cst).strftime("%Y-%m-%d %H:%M"),
         "min_samples": MIN_SAMPLES, "horizons": list(HORIZONS),
-        "opinions": len(opinions), "indicators": stats,
+        "opinions": len(opinions), "sources": sources, "indicators": stats,
     }, ensure_ascii=False), encoding="utf-8")
     print(f"stats written: {args.out} ({len(stats)} indicators, {len(opinions)} opinions)")
 

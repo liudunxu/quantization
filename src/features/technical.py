@@ -7,11 +7,16 @@ import numpy as np
 import pandas as pd
 
 from ..data_providers import fetch_stock_data
-from ..utils.cache import FeatureCache
+from ..utils.cache import FeatureCache, detect_adjustment_change
 from ..utils.config import get_config
 from .base import BaseFeatureExtractor
 
 logger = logging.getLogger(__name__)
+
+# Minimum number of freshly fetched bars in an incremental fetch. The bars
+# must overlap the cached segment so the adjustment-basis check can compare
+# the same dates on both bases.
+OVERLAP_BARS = 15
 
 
 class TechnicalFeatures(BaseFeatureExtractor):
@@ -80,7 +85,9 @@ class TechnicalFeatures(BaseFeatureExtractor):
             )
         else:
             missing_days = (today - latest_date).days + 5
-            fetch_days = max(missing_days, 10)
+            # Keep enough bars to overlap the cached segment: the
+            # adjustment-basis check below compares the overlapping dates.
+            fetch_days = max(missing_days, OVERLAP_BARS)
             logger.info(
                 f"Incremental fetch: latest={latest_date.date()}, fetching {fetch_days} days"
             )
@@ -93,6 +100,37 @@ class TechnicalFeatures(BaseFeatureExtractor):
             return cached_raw.tail(days).reset_index(drop=True)
 
         new_data["date"] = pd.to_datetime(new_data["date"])
+
+        # Forward-adjusted (qfq) prices are re-based after every dividend:
+        # the cached segment and the fresh segment can sit on different
+        # adjustment bases. Splicing them fakes a price jump at the seam
+        # and poisons returns/momentum/labels, so the whole cached segment
+        # is dropped and the window is refetched on the current basis.
+        change = detect_adjustment_change(cached_raw, new_data)
+        if change is not None:
+            logger.warning(
+                "[%s] adjustment basis changed (max deviation %.4f on %s); "
+                "dropping the cached segment and refetching the full %d-day window",
+                stock_code,
+                change["max_deviation"],
+                pd.Timestamp(change["worst_date"]).date(),
+                days,
+            )
+            refreshed = fetch_stock_data(stock_code, days=days + 20)
+            if refreshed.empty:
+                logger.warning(
+                    "[%s] refetch after adjustment change failed; "
+                    "serving cached data ending %s",
+                    stock_code,
+                    latest_date.date(),
+                )
+                return cached_raw.tail(days).reset_index(drop=True)
+
+            refreshed["date"] = pd.to_datetime(refreshed["date"])
+            refreshed = refreshed.sort_values("date").reset_index(drop=True)
+            self.cache.set(stock_code, "raw_price_data", refreshed)
+            return refreshed.tail(days).reset_index(drop=True)
+
         combined = pd.concat([cached_raw, new_data], ignore_index=True)
         combined = combined.drop_duplicates(subset=["date"], keep="last")
         combined = combined.sort_values("date").reset_index(drop=True)

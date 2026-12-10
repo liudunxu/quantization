@@ -80,9 +80,10 @@ def filter_by_zone(codes: List[str], zone: Optional[str] = None) -> List[str]:
 def scan_stocks(
     codes: List[str],
     fast_mode: bool = True,
-    min_confidence: float = 0.65,
+    min_confidence: float = 0.0,
     direction: Optional[str] = None,
     slow: bool = False,
+    jobs: int = 1,
 ) -> List[Dict]:
     """Run prediction on each stock and collect results.
 
@@ -93,16 +94,19 @@ def scan_stocks(
         direction: Filter by direction ('up', 'down', or None for all)
         slow: Re-train models (--slow). Previously skip_training was always
             True, so --slow never actually retrained.
+        jobs: Scan this many stocks concurrently (1 = serial).
 
     Returns:
         List of scan result dicts sorted by confidence descending
     """
+    from concurrent.futures import ThreadPoolExecutor
+
     from scripts.predict import run_prediction
 
-    results = []
     total = len(codes)
 
-    for i, code in enumerate(codes, 1):
+    def one(i_code):
+        i, code = i_code
         name = STOCK_NAMES.get(code, code)
         logger.info(f"Scanning [{i}/{total}] {code} {name}")
 
@@ -117,16 +121,16 @@ def scan_stocks(
 
             if "error" in pred:
                 logger.warning(f"  {code}: {pred['error']}")
-                continue
+                return None
 
             confidence = pred.get("confidence", 0)
             pred_direction = pred.get("direction", "NEUTRAL")
 
             if confidence < min_confidence:
-                continue
+                return None
 
             if direction and pred_direction.upper() != direction.upper():
-                continue
+                return None
 
             result = {
                 "stock_code": code,
@@ -147,8 +151,10 @@ def scan_stocks(
                 "trend_ma50": pred.get("trend_ma50", ""),
                 "trend_gap": pred.get("trend_gap"),
                 "momentum_20d": pred.get("momentum_20d"),
+                # which rule actually produced the direction (A-shares pick one
+                # per stock; HK/US fall back to price vs MA50) so the page can say so
+                "strategy_rule": pred.get("strategy_rule"),
             }
-            results.append(result)
             if os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_KEY") \
                     and result["prediction_date"]:
                 try:
@@ -161,11 +167,19 @@ def scan_stocks(
                     }])
                 except Exception as e:
                     logger.debug(f"supabase prediction upsert failed: {e}")
+            return result
 
         except Exception as e:
             logger.warning(f"  {code} failed: {e}")
-            continue
+            return None
 
+    pairs = list(enumerate(codes, 1))
+    if jobs > 1:
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            collected = list(pool.map(one, pairs))
+    else:
+        collected = [one(pair) for pair in pairs]
+    results = [r for r in collected if r]
     results.sort(key=lambda x: x["confidence"], reverse=True)
     return results
 
@@ -221,11 +235,15 @@ def parse_args():
     )
     parser.add_argument("--zone", type=str, choices=["cn", "hk", "us"], help="只扫描指定市场")
     parser.add_argument("--direction", type=str, choices=["up", "down"], help="只看指定方向信号")
-    parser.add_argument("--min-confidence", type=float, default=0.65, help="最低置信度阈值 (默认: 0.65)")
+    parser.add_argument("--min-confidence", type=float, default=0.0,
+                        help="最低趋势强度阈值（默认 0=不过滤；趋势强度是价格偏离 MA50 的幅度，"
+                             "不是上涨概率，按它过滤不会提高命中率）")
     parser.add_argument("--top", type=int, default=20, help="最多显示几只股票 (默认: 20)")
     parser.add_argument("--output", choices=["text", "json"], default="text", help="输出格式 (默认: text)")
     parser.add_argument("--watchlist", type=str, default=DEFAULT_WATCHLIST, help="Watchlist 文件路径")
     parser.add_argument("--slow", action="store_true", help="慢速模式 (重新训练模型)")
+    parser.add_argument("--jobs", type=int, default=1,
+                        help="并发扫描的股票数 (默认 1=串行；每日 CI 用 4 可显著缩短耗时)")
     parser.add_argument("--notify", action="store_true", help="发送通知")
     parser.add_argument("--verbose", action="store_true", help="详细输出")
     return parser.parse_args()
@@ -273,6 +291,7 @@ def main():
                 min_confidence=args.min_confidence,
                 direction=args.direction,
                 slow=args.slow,
+                jobs=args.jobs,
             )
         if stray.getvalue():
             print(stray.getvalue(), file=sys.stderr, end="")
@@ -283,6 +302,7 @@ def main():
             min_confidence=args.min_confidence,
             direction=args.direction,
             slow=args.slow,
+            jobs=args.jobs,
         )
 
     results = results[:args.top]

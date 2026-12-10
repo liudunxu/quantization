@@ -69,7 +69,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
       - name: Scan watchlist (retrain models)
-        run: python scripts/scan.py --slow --min-confidence 0 --top 100 --output json > signals.json
+        run: python scripts/scan.py --slow --jobs 4 --min-confidence 0 --top 100 --output json > signals.json
         continue-on-error: true
       - name: Market regime (basket trend -> suggested exposure)
         run: python scripts/market_regime.py --max-stocks 60 --out market_regime.json

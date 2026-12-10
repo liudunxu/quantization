@@ -47,6 +47,7 @@ from src.utils import (
     get_important_dates_manager,
 )
 from src.utils.stock_info import STOCK_NAMES, ZONE_SUFFIX
+from src.utils.trading_calendar import shift_trading_days
 
 logging.basicConfig(
     level=logging.INFO,
@@ -139,6 +140,9 @@ class PredictionService:
 
     def cache_prediction(self, code: str, result: dict, params_key: str = ""):
         self._pred_cache[code] = (result, time.time(), params_key)
+        # Unbounded growth on a long-lived instance: evict the oldest entries.
+        while len(self._pred_cache) > 512:
+            self._pred_cache.pop(next(iter(self._pred_cache)))
 
     def get_cached_model(self, code: str, horizon: int = 5):
         key = f"{code}|{horizon}d"
@@ -252,6 +256,34 @@ def _apply_strategy(args, stock_strategy, code: str, market: str):
     return args
 
 
+def _expected_latest_bar(code: str) -> pd.Timestamp:
+    """Most recent weekday the data should reach (holiday-agnostic).
+
+    Mirrors BaseFeatureExtractor._expected_latest_trading_day: US markets close
+    after CN/HK, so for US codes yesterday's bar is the freshest achievable.
+    """
+    d = pd.Timestamp.today().normalize()
+    if not code.endswith((".SZ", ".SH", ".HK")):
+        d -= pd.Timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= pd.Timedelta(days=1)
+    return d
+
+
+def _cache_is_current(result: dict, code: str) -> bool:
+    """A cached prediction is stale as soon as a newer bar should exist.
+
+    The 24h TTL alone served yesterday's prediction after today's close.
+    """
+    pd_ = (result or {}).get("prediction_date")
+    if not pd_:
+        return False
+    try:
+        return pd.Timestamp(pd_) >= _expected_latest_bar(code)
+    except Exception:
+        return False
+
+
 def run_prediction(
     code: str,
     is_index: bool = False,
@@ -296,22 +328,27 @@ def run_prediction(
     # Cache key includes the params that change the result (captured before
     # per-stock strategy overrides below). The horizon is global (config).
     _horizon = _service.config.get_section("model").get("training", {}).get("forward_days", 5)
-    pred_params_key = f"{threshold}|{fast_mode}|{_horizon}"
-    if fast_mode or skip_training:
+    pred_params_key = f"{threshold}|{fast_mode}|{_horizon}|{train_days}"
+    if (fast_mode or skip_training) and not refresh:
         cached = _service.get_cached_prediction(code, params_key=pred_params_key)
-        if cached is not None:
+        if cached is not None and _cache_is_current(cached, code):
             logger.info(f"Returning cached prediction for {code}")
-            return cached
+            return {**cached, "from_cache": True}
 
-    # 极速模式减少数据天数，降低特征计算和模型加载开销
-    if fast_mode and train_days > 90:
-        train_days = 90
+    # No window clamp: a 90-day window cannot satisfy the per-stock rule's
+    # >=100-sample requirement, so fast mode silently fell back to MA50 and
+    # disagreed with the daily page for the same stock.
 
     market = "a_share"
     if not is_index:
         try:
             stock_info = _service.resolve_stock(code)
-            market = stock_info.market.replace("_share", "")
+            # Canonical market key (a_share / hk / us). The old
+            # .replace("_share", "") turned "a_share" into "a", so the
+            # per-stock rule branch and the extreme-date vocabulary never
+            # matched and A-shares silently fell back to plain MA50.
+            market = {"a_share": "a_share", "hk_share": "hk",
+                      "us_share": "us"}.get(stock_info.market, stock_info.market)
         except ValueError as e:
             return {"error": str(e)}
 
@@ -342,11 +379,11 @@ def run_prediction(
         total_days = train_days + 30
         df = extract_index_features(code, days=total_days)
         if df.empty or len(df) < 50:
-            return {"error": "Insufficient index data"}
+            return {"error": f"Insufficient index data for {code} (need >=50 bars)"}
     else:
         df = _service.data_pipeline.fetch_features(code, train_days + 30, refresh)
         if df.empty or len(df) < 50:
-            return {"error": "Insufficient data"}
+            return {"error": f"Insufficient data for {code} (need >=50 bars)"}
 
     excluded_dates = []
     if exclude_dates:
@@ -359,16 +396,15 @@ def run_prediction(
         )
 
         if excluded_dates:
-            df_dates = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
-            mask = ~df_dates.isin(excluded_dates)
-            df = df[mask].reset_index(drop=True)
-
-            if len(df) < 50:
-                if is_index:
-                    df = extract_index_features(code, days=total_days)
-                else:
-                    df = _service.data_pipeline.fetch_features(code, train_days + 30, refresh)
-                excluded_dates = []
+            # Extreme-date filtering existed to clean ML training rows. There is
+            # no training any more, and dropping rows from the inference frame
+            # can silently move the prediction onto an older bar — prediction_date
+            # would then point at yesterday while the page claims "latest close".
+            logger.info(
+                f"{code}: {len(excluded_dates)} extreme dates detected; not applied "
+                "to the inference frame (no training, and dropping the latest bar "
+                "would mislabel prediction_date)"
+            )
 
     if is_index:
         train_df = df.iloc[:-30]
@@ -382,8 +418,11 @@ def run_prediction(
     model = None
 
     if skip_eval or fast_mode or model is None:
-        # ML removed: no model to evaluate; fall back to cached metrics if any
-        eval_metrics = _service.load_disk_metrics(code, forward_days) or {
+        # ML is gone, so there is nothing to evaluate. Do NOT fall back to
+        # metrics files on disk: they were written before the model was removed
+        # (one still reports accuracy 0.34) and were being served as
+        # "模型准确率" with no TTL check.
+        eval_metrics = {
             "accuracy": 0.5, "precision_up": 0.5, "recall_up": 0.5, "f1_up": 0.5,
             "precision_down": 0.5, "recall_down": 0.5, "f1_down": 0.5,
         }
@@ -414,16 +453,24 @@ def run_prediction(
 
     prediction = (ensemble_predictor.predict(model, df, current_price, fast_mode=fast_mode)
                   if model is not None else {})
+    # current_price (and support/resistance) used to be emitted only by
+    # EnsemblePredictor, which is never called now that model is None — every
+    # page showed 0.00 / "-". Write it here.
+    prediction["current_price"] = current_price
     # Technical factors are independent of the ML model and must still be emitted
-    # even though the model itself is removed.
+    # even though the model itself is removed. Always run the full check set so
+    # the interactive app and the daily page show the same factors.
     try:
         from src.predictors.technical_signals import TechnicalSignalGenerator
-        tech = TechnicalSignalGenerator().analyze(df, fast_mode=fast_mode)
+        tech = TechnicalSignalGenerator().analyze(df, fast_mode=False)
         for k in ("bullish_factors", "bearish_factors",
                   "bullish_details", "bearish_details"):
             prediction[k] = tech.get(k, [])
-    except Exception:
-        pass
+        prediction["technical_direction"] = tech.get("direction", "NEUTRAL")
+        prediction["technical_confidence"] = tech.get("confidence", 0.0)
+        prediction["technical_signal"] = tech.get("direction", "NEUTRAL")
+    except Exception as e:
+        logger.warning(f"technical analysis failed for {code}: {e}")
 
     prediction["stock_code"] = code
     prediction["market"] = market
@@ -438,13 +485,13 @@ def run_prediction(
         # Target = end of the prediction window (forward_days trading days),
         # NOT just the next day — the model predicts the cumulative move over
         # forward_days, so showing +1 day was misleading.
-        target = last_date + pd.tseries.offsets.BDay(forward_days)
+        target = shift_trading_days(last_date, forward_days)
         prediction["target_date"] = target.strftime("%Y-%m-%d")
     else:
         now = pd.Timestamp.now()
         prediction["prediction_date"] = now.strftime("%Y-%m-%d")
         prediction["horizon_days"] = forward_days
-        prediction["target_date"] = (now + pd.tseries.offsets.BDay(forward_days)).strftime("%Y-%m-%d")
+        prediction["target_date"] = shift_trading_days(now, forward_days).strftime("%Y-%m-%d")
 
     prediction["model_accuracy"] = accuracy
     prediction["precision_up"] = eval_metrics["precision_up"]
@@ -468,8 +515,9 @@ def run_prediction(
             m20 = float(close.iloc[-1] / close.iloc[-21] - 1)
             prediction["momentum_20d"] = m20
             prediction["momentum_20d_dir"] = "up" if m20 > 0 else "down"
-    except Exception:
-        pass
+            prediction["momentum_signal"] = "UP" if m20 > 0 else "DOWN"
+    except Exception as e:
+        logger.warning(f"trend signal failed for {code}: {e}")
 
     # Measured: CatBoost direction ~50%, price vs MA50 ~52%. ML removed entirely;
     # direction = trend only; confidence is a trend-strength score, NOT a probability.
@@ -488,8 +536,14 @@ def run_prediction(
             prediction["direction"] = "UP" if trend == "up" else "DOWN"
     elif trend in ("up", "down"):
         prediction["direction"] = "UP" if trend == "up" else "DOWN"
+    # NOT a probability: how far the price sits from its own MA50, capped.
     prediction["confidence"] = min(0.5 + abs(gap or 0.0), 0.75)
+    prediction["confidence_basis"] = "ma50_gap"
+    prediction["computed_at"] = datetime.now(timezone(timedelta(hours=8))).strftime(
+        "%Y-%m-%d %H:%M")
+    prediction["from_cache"] = False
     # ML removed: neutral placeholders so downstream formatters stay valid.
+    prediction["ml_removed"] = True
     prediction["ml_action"] = "HOLD"
     prediction["ml_confidence"] = 0.5
     for k in ("ml_up_prob", "ml_down_prob", "ml_hold_prob"):
@@ -513,18 +567,26 @@ def run_prediction(
 
 
 def run_batch_prediction(codes: List[str], **kwargs) -> List[dict]:
-    """Run prediction for multiple stocks sequentially."""
-    results = []
-    for code in codes:
-        code = code.strip()
-        if not code:
-            continue
+    """Run prediction for multiple stocks concurrently (order preserved).
+
+    Serial execution inside one worker made a 4-stock batch take 4x a single
+    prediction and routinely hit the endpoint timeout.
+    """
+    clean = [c.strip() for c in codes if c.strip()]
+    if not clean:
+        return []
+
+    def one(code: str) -> dict:
         try:
-            result = run_prediction(code=code, **kwargs)
-            results.append(result)
+            return run_prediction(code=code, **kwargs)
         except Exception as e:
-            results.append({"error": f"Prediction failed for {code}: {str(e)}", "stock_code": code})
-    return results
+            return {"error": f"Prediction failed for {code}: {str(e)}", "stock_code": code}
+
+    workers = min(len(clean), 4)
+    if workers <= 1:
+        return [one(c) for c in clean]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(one, clean))
 
 
 def parse_args():
@@ -548,12 +610,15 @@ def parse_args():
     parser.add_argument("--output", choices=["text", "json", "csv"], default="text", help="输出格式 (默认: text)")
     parser.add_argument("--refresh", action="store_true", help="强制刷新数据缓存")
     parser.add_argument("--verbose", action="store_true", help="详细输出")
-    parser.add_argument("--multi-model", action="store_true", default=True, help="使用多模型集成 (默认开启)")
-    parser.add_argument("--single-model", action="store_true", help="仅使用单个 CatBoost 模型")
-    parser.add_argument("--ml-weight", type=float, default=0.35, help="ML模型权重 (默认: 0.35)")
-    parser.add_argument("--technical-weight", type=float, default=0.25, help="技术分析权重 (默认: 0.25)")
-    parser.add_argument("--momentum-weight", type=float, default=0.15, help="动量分析权重 (默认: 0.15)")
-    parser.add_argument("--min-confidence", type=float, default=0.65, help="最低置信度阈值 (默认: 0.65)")
+    # The knobs below are kept for CLI compatibility only: ML was removed from
+    # the direction path, so they no longer change the result.
+    parser.add_argument("--multi-model", action="store_true", default=True, help="[已废弃] 不再影响结果")
+    parser.add_argument("--single-model", action="store_true", help="[已废弃] 不再影响结果")
+    parser.add_argument("--ml-weight", type=float, default=0.35, help="[已废弃] 不再影响结果")
+    parser.add_argument("--technical-weight", type=float, default=0.25, help="[已废弃] 不再影响结果")
+    parser.add_argument("--momentum-weight", type=float, default=0.15, help="[已废弃] 不再影响结果")
+    parser.add_argument("--min-confidence", type=float, default=0.0,
+                        help="[已废弃] 未使用；如需过滤请用 scan.py --min-confidence")
     parser.add_argument("--exclude-dates", action="store_true", help="排除极端波动日期")
     parser.add_argument("--exclude-threshold", type=float, default=2.0, help="极端波动检测阈值(标准差倍数)")
     parser.add_argument("--list", type=str, choices=["cn", "hk", "us"], help="列出指定区域的股票列表")
@@ -699,6 +764,9 @@ def main():
 
 
 _executor = ThreadPoolExecutor(max_workers=8)
+# The regime basket fetch is slow and was sharing the prediction pool, so the
+# startup pre-warm could occupy a worker for the whole first minute.
+_regime_executor = ThreadPoolExecutor(max_workers=2)
 _regime_cache = {"data": None, "ts": 0.0, "future": None}  # market regime cached 1h
 
 
@@ -790,7 +858,7 @@ def start_server(host: str = "127.0.0.1", port: int = 8000):
 
     app = FastAPI(
         title="Stock Prediction API",
-        description="股票预测 HTTP API - 基于 CatBoost 集成模型",
+        description="股票预测 HTTP API - 趋势信号（价格 vs MA50）+ 逐股规则，ML 已从方向路径移除",
         version="2.0.0",
     )
 
@@ -843,7 +911,7 @@ def start_server(host: str = "127.0.0.1", port: int = 8000):
             return _regime_cache["data"]
         fut = _regime_cache["future"]
         if fut is None or fut.done():
-            fut = _executor.submit(_regime_worker)
+            fut = _regime_executor.submit(_regime_worker)
             _regime_cache["future"] = fut
         return await asyncio.wrap_future(fut)
 
@@ -893,7 +961,7 @@ def start_server(host: str = "127.0.0.1", port: int = 8000):
                     exclude_dates, 2.0, fast_mode, skip_training, skip_eval,
                     skip_realtime, skip_params,
                 ),
-                timeout=120,
+                timeout=150,
             )
         except asyncio.TimeoutError:
             logger.error(f"Prediction timeout for {code}")
@@ -938,11 +1006,11 @@ def start_server(host: str = "127.0.0.1", port: int = 8000):
             result = await asyncio.wait_for(
                 loop.run_in_executor(
                     _executor, run_prediction,
-                    code, is_index, 90, None, False,
+                    code, is_index, 250, None, False,
                     False, 0.35, 0.25, 0.15,
                     False, 2.0, True, True, True, True, True,
                 ),
-                timeout=60,
+                timeout=120,
             )
         except asyncio.TimeoutError:
             raise HTTPException(status_code=504, detail="Quick prediction timed out")
@@ -980,7 +1048,7 @@ def start_server(host: str = "127.0.0.1", port: int = 8000):
                         fast_mode=fast_mode,
                     ),
                 ),
-                timeout=120,
+                timeout=180,
             )
         except asyncio.TimeoutError:
             raise HTTPException(status_code=504, detail="Batch prediction timed out")
@@ -1034,7 +1102,7 @@ def start_server(host: str = "127.0.0.1", port: int = 8000):
     print()
 
     # pre-warm regime cache so the first page load doesn't wait for the basket compute
-    _regime_cache["future"] = _executor.submit(_regime_worker)
+    _regime_cache["future"] = _regime_executor.submit(_regime_worker)
     # backup trigger for the daily report (GitHub cron is unreliable)
     threading.Thread(target=_report_watchdog, daemon=True).start()
     uvicorn.run(app, host=host, port=port, log_level="info")

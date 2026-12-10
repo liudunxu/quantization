@@ -39,7 +39,10 @@ scripts/             # predict / scan / build_report / market_regime / predictio
 | `scripts/prediction_strategies.py` | 个股/市场预测策略配置 |
 | `src/models/trainer.py` | `create_labels` + CatBoost 集成 |
 | `src/features/combinator.py` | 特征合并（时区/后缀/防泄漏） |
-| `src/predictors/ensemble_predictor.py` | 加权投票 + 置信度校准 |
+| `src/predictors/per_stock_strategy.py` | A 股逐股规则选择（方向的实际来源） |
+| `src/predictors/ensemble_predictor.py` | 加权投票 + 置信度校准（**已不在预测链路，仅测试覆盖**） |
+| `src/utils/trading_calendar.py` | 真实交易日历（`target_date`） |
+| `src/data_providers/supabase_store.py` | 远端 bar/台账存储（分页读取、分批写入、重试） |
 | `src/utils/cache.py` | 特征缓存（SQLite + 可选 Redis） |
 | `configs/config.yaml` | 全部生效参数 |
 
