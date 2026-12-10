@@ -1,6 +1,7 @@
 """Sentiment data provider for stock news and social media sentiment analysis."""
 
 import logging
+import threading
 import time
 from datetime import datetime, timedelta
 from typing import Dict, Tuple
@@ -108,7 +109,10 @@ class SentimentProvider(BaseDataProvider):
         """Initialize Sentiment provider."""
         self._name = "sentiment"
         self._cache_duration = timedelta(hours=6)  # Cache for 6 hours
-        self._news_cache: Dict[str, Tuple[datetime, pd.DataFrame]] = {}
+        self._news_cache: Dict[Tuple, Tuple[datetime, pd.DataFrame]] = {}
+        # Serializes fetch+scoring: the feed is market-wide, so concurrent
+        # scans must not each download it.
+        self._cache_lock = threading.Lock()
 
     @property
     def name(self) -> str:
@@ -216,26 +220,14 @@ class SentimentProvider(BaseDataProvider):
             logger.warning(f"[{self.name}] Failed to fetch news for {stock_code}: {e}")
             return pd.DataFrame()
 
-    def fetch_news_sentiment(
-        self, stock_code: str, days: int = 30, use_snownlp: bool = True
+    def _build_news_sentiment(
+        self, stock_code: str, days: int, use_snownlp: bool
     ) -> pd.DataFrame:
-        """Fetch news and calculate sentiment scores.
+        """Fetch and score the market-wide news feed (no caching).
 
-        Args:
-            stock_code: Stock code
-            days: Number of days to look back
-            use_snownlp: Whether to use SnowNLP for sentiment analysis
-
-        Returns:
-            DataFrame with columns: date, sentiment_score, news_count, title, source
+        _fetch_news_akshare ignores stock_code, so the scored frame is the
+        same for every stock.
         """
-        # Check cache (keyed by params too: days/use_snownlp change the frame)
-        cache_key = (stock_code, days, use_snownlp)
-        if cache_key in self._news_cache:
-            cache_time, cached_df = self._news_cache[cache_key]
-            if datetime.now() - cache_time < self._cache_duration:
-                return cached_df
-
         news_df = self._fetch_news_akshare(stock_code, days)
 
         # 创建完整的日期范围
@@ -299,11 +291,38 @@ class SentimentProvider(BaseDataProvider):
                 result["title"] = "No news"
                 result["source"] = "none"
 
-        # Cache the result
-        self._news_cache[cache_key] = (datetime.now(), result)
+        return result
+
+    def fetch_news_sentiment(
+        self, stock_code: str, days: int = 30, use_snownlp: bool = True
+    ) -> pd.DataFrame:
+        """Fetch news and calculate sentiment scores.
+
+        Args:
+            stock_code: Stock code (logging only - the feed is market-wide)
+            days: Number of days to look back
+            use_snownlp: Whether to use SnowNLP for sentiment analysis
+
+        Returns:
+            DataFrame with columns: date, sentiment_score, news_count, title, source
+        """
+        # Keyed by parameters only. Keying by stock_code made a 68-stock scan
+        # download and score the same market-wide feed 68 times (~8s each).
+        cache_key = (days, use_snownlp)
+        with self._cache_lock:
+            cached = self._news_cache.get(cache_key)
+            if cached is not None:
+                cache_time, cached_df = cached
+                if datetime.now() - cache_time < self._cache_duration:
+                    return cached_df.copy()
+            # The lock spans fetch and scoring, so concurrent scans do not
+            # each download the same feed.
+            result = self._build_news_sentiment(stock_code, days, use_snownlp)
+            self._news_cache[cache_key] = (datetime.now(), result)
 
         logger.info(
-            f"[{self.name}] Fetched sentiment for {stock_code}: {len(result)} days, avg_score={result['sentiment_score'].mean():.3f}"
+            f"[{self.name}] Fetched sentiment for {stock_code}: {len(result)} days, "
+            f"avg_score={result['sentiment_score'].mean():.3f}"
         )
         return result
 
