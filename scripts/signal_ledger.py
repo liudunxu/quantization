@@ -10,6 +10,7 @@ nothing else needs to be persisted.
 Commands:
     record   --signals signals.json          append today's emitted opinions
     backfill --days 250 --max-stocks 60      seed history by replaying the rules
+             --market hk --purge                re-do one market's replay rows
     stats    --out signal_stats.json         evaluate completed windows, aggregate
     migrate  --source live                    re-seed Supabase from a local JSONL
 
@@ -183,13 +184,40 @@ def cmd_record(args):
     print(f"recorded {n} new opinions ({len(rows)} signals)")
 
 
+def _market_of(code):
+    if code.endswith(".HK"):
+        return "hk"
+    if code.endswith((".SH", ".SZ")):
+        return "a_share"
+    return "us"
+
+
 def cmd_backfill(args):
     from scripts.scan import load_watchlist
+    codes = load_watchlist()
+    if args.market == "all":
+        codes = codes[:args.max_stocks]
+    else:
+        # An explicit market filter is not truncated by the max-stocks cap,
+        # which exists only to bound a full-universe run.
+        codes = [c for c in codes if _market_of(c) == args.market]
+    print(f"backfill codes: {len(codes)} (market={args.market})")
+    if args.purge:
+        if not _use_supabase():
+            raise SystemExit("--purge needs Supabase credentials")
+        from src.data_providers.supabase_store import delete_rows
+        purged = 0
+        for c in codes:
+            # Derived rows only: live opinions are what was actually emitted.
+            n = len(delete_rows("opinions", f"?code=eq.{c}&source=eq.replay"))
+            purged += n
+            print(f"  purged {c}: {n}")
+        print(f"purged {purged} replay opinions")
     from src.features.technical import TechnicalFeatures
     from src.predictors.technical_signals import TechnicalSignalGenerator
     tech, gen = TechnicalFeatures(), TechnicalSignalGenerator()
     records = []
-    for c in load_watchlist()[:args.max_stocks]:
+    for c in codes:
         try:
             raw = fetch_stock_data(c, days=args.days)
             if raw is None or len(raw) < WARMUP + max(HORIZONS) + 20:
@@ -281,6 +309,9 @@ def main():
     p = sub.add_parser("backfill")
     p.add_argument("--days", type=int, default=250)
     p.add_argument("--max-stocks", type=int, default=60)
+    p.add_argument("--market", choices=("all", "a_share", "hk", "us"), default="all")
+    p.add_argument("--purge", action="store_true",
+                   help="delete this market's replay rows first; live rows are kept")
     p = sub.add_parser("stats")
     p.add_argument("--out", required=True)
     p.add_argument("--days", type=int, default=400)

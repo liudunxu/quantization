@@ -1,0 +1,60 @@
+name: Backfill signal ledger
+
+# 手动：按市场重放历史规则，重算台账里的 replay 意见。
+#
+# 港股回放最初是用未复权行情生成的，而打分用的是复权行情，信号和打分不是
+# 同一套价格。--purge 先删掉该市场的 replay 行（live 行不动）再重放，
+# 保证两者同源。
+on:
+  workflow_dispatch:
+    inputs:
+      market:
+        description: "市场"
+        type: choice
+        options:
+          - all
+          - a_share
+          - hk
+          - us
+        default: hk
+      purge:
+        description: "先删除该市场的 replay 行再重放"
+        type: boolean
+        default: false
+      days:
+        description: "回放天数"
+        type: string
+        default: "250"
+      max_stocks:
+        description: "market=all 时的股票数上限"
+        type: string
+        default: "60"
+
+permissions:
+  contents: read
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+      TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
+      TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+      FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Backfill
+        run: |
+          python scripts/signal_ledger.py backfill \
+            --market "${{ inputs.market }}" \
+            --days "${{ inputs.days }}" \
+            --max-stocks "${{ inputs.max_stocks }}" \
+            ${{ inputs.purge && '--purge' || '' }}

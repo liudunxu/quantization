@@ -38,17 +38,20 @@ CHUNK = 500   # rows per write request
 RETRYABLE = (429, 500, 502, 503, 504)
 
 
-def _req(method, path, body=None, retries=2):
+def _req(method, path, body=None, retries=2,
+         prefer="resolution=merge-duplicates"):
     if not BASE or not KEY:
         raise RuntimeError("SUPABASE_URL / SUPABASE_KEY not set")
+    headers = {"apikey": KEY, "Authorization": f"Bearer {KEY}",
+               "Content-Type": "application/json"}
+    if prefer:
+        headers["Prefer"] = prefer
     last_err = None
     for attempt in range(retries + 1):
         req = urllib.request.Request(
             f"{BASE}/rest/v1/{path}", method=method,
             data=json.dumps(body).encode() if body is not None else None,
-            headers={"apikey": KEY, "Authorization": f"Bearer {KEY}",
-                     "Content-Type": "application/json",
-                     "Prefer": "resolution=merge-duplicates"},
+            headers=headers,
         )
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
@@ -99,6 +102,14 @@ def get_rows(table, query=""):
     if "limit=" in q:
         return _req("GET", q) or []
     return _get_paged(q)
+
+
+def delete_rows(table, query):
+    """Delete every row matching a PostgREST filter; returns the deleted rows.
+
+    Used to drop derived rows (e.g. replayed opinions) before regenerating them.
+    """
+    return _req("DELETE", f"{table}{query}", prefer="return=representation") or []
 
 
 def upsert_rows(table, rows):

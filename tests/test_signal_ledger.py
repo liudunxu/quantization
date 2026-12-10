@@ -176,6 +176,40 @@ class TestMigrate(unittest.TestCase):
             self.assertFalse(up.called)
 
 
+class TestBackfillScope(unittest.TestCase):
+    @staticmethod
+    def _args(**kw):
+        base = {"days": 250, "max_stocks": 60, "market": "hk", "purge": False}
+        base.update(kw)
+        return argparse.Namespace(**base)
+
+    def test_market_of(self):
+        from scripts.signal_ledger import _market_of
+        self.assertEqual(
+            [_market_of(c) for c in ("0700.HK", "600900.SH", "000001.SZ", "AAPL")],
+            ["hk", "a_share", "a_share", "us"])
+
+    def test_purge_requires_supabase(self):
+        from scripts import signal_ledger as sl
+        with mock.patch.object(sl, "_use_supabase", return_value=False), \
+             self.assertRaises(SystemExit):
+            sl.cmd_backfill(self._args(purge=True))
+
+    def test_market_filter_skips_the_cap_and_purges_replay_only(self):
+        from scripts import signal_ledger as sl
+        with mock.patch("scripts.scan.load_watchlist",
+                        return_value=["000001.SZ", "0700.HK", "AAPL"]), \
+             mock.patch.object(sl, "_use_supabase", return_value=True), \
+             mock.patch("src.data_providers.supabase_store.delete_rows",
+                        return_value=[{"date": "2026-12-08"}]) as dele, \
+             mock.patch("src.features.technical.TechnicalFeatures"), \
+             mock.patch("src.predictors.technical_signals.TechnicalSignalGenerator"), \
+             mock.patch.object(sl, "fetch_stock_data", return_value=None):
+            sl.cmd_backfill(self._args(max_stocks=1, market="hk", purge=True))
+        self.assertEqual([c[0][1] for c in dele.call_args_list],
+                         ["?code=eq.0700.HK&source=eq.replay"])
+
+
 class TestSupabaseBackend(unittest.TestCase):
     def test_ledger_uses_supabase_when_configured(self):
         from scripts import signal_ledger as sl
