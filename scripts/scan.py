@@ -77,6 +77,23 @@ def filter_by_zone(codes: List[str], zone: Optional[str] = None) -> List[str]:
     return filtered
 
 
+def _prewarm_js_engine() -> None:
+    """Initialize the V8 engine once, before any scan thread starts.
+
+    akshare decodes its trading calendar with py_mini_racer. The first V8
+    context initializes a process-global address pool, and two threads doing
+    that at the same time abort the process (a fatal native assert, not a
+    catchable exception). Creating one context up front makes later
+    concurrent creations safe.
+    """
+    try:
+        import py_mini_racer
+
+        py_mini_racer.MiniRacer().eval("1+1")
+    except Exception as e:  # not installed, or no JS engine: nothing to warm
+        logger.debug(f"JS engine prewarm skipped: {e}")
+
+
 def scan_stocks(
     codes: List[str],
     fast_mode: bool = True,
@@ -175,6 +192,7 @@ def scan_stocks(
 
     pairs = list(enumerate(codes, 1))
     if jobs > 1:
+        _prewarm_js_engine()
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             collected = list(pool.map(one, pairs))
     else:
