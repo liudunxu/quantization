@@ -18,6 +18,10 @@ logger = logging.getLogger(__name__)
 # the same dates on both bases.
 OVERLAP_BARS = 15
 
+# Number of feature steps between two block-manager consolidations in
+# extract(). 1 = consolidate after every step (fewest blocks, most copies).
+CONSOLIDATE_EVERY = 4
+
 
 class TechnicalFeatures(BaseFeatureExtractor):
     """Extract technical indicator features."""
@@ -153,49 +157,61 @@ class TechnicalFeatures(BaseFeatureExtractor):
         data.columns = [c.lower() for c in data.columns]
         df = self._prepare_base_df(data, stock_code)
 
-        self._add_returns(df)
-        self._add_moving_averages(df)
-        self._add_ma_cross_features(df)
-        self._add_ma_arrangement_features(df)
-        self._add_rsi(df)
-        self._add_macd(df)
-        self._add_bollinger_bands(df)
-        self._add_atr(df)
-        self._add_volume_indicators(df)
-        self._add_momentum_features(df)
-        self._add_volatility_features(df)
-        self._add_high_low_features(df)
-        self._add_short_term_momentum(df)
-        self._add_risk_adjusted_features(df)
-        self._add_adx(df)
-        self._add_stochastic(df)
-        self._add_mfi(df)
-        self._add_cci(df)
-        self._add_streak_features(df)
-        self._add_pattern_features(df)
-        self._add_ma120(df)
-        self._add_ma_slope(df)
-        self._add_deviation_features(df)
-        self._add_macd_cross_features(df)
-        self._add_macd_divergence(df)
-        self._add_volume_patterns(df)
-        self._add_candlestick_patterns(df)
-        self._add_oyty_pattern(df)
-        self._add_bottom_volume_surge(df)
-        self._add_box_features(df)
-        self._add_support_resistance(df)
-        self._add_breakout_features(df)
-        self._add_ma_convergence(df)
-        self._add_composite_signals(df)
-        self._add_vwap(df)
-        self._add_aroon(df)
-        self._add_accumulation_distribution(df)
-        self._add_roc(df)
-        self._add_dmi(df)
-        self._add_lag_features(df)
-        self._add_rolling_features(df)
-        self._add_cross_asset_features(df)
-        self._add_interaction_features(df)
+        steps = (
+            self._add_returns,
+            self._add_moving_averages,
+            self._add_ma_cross_features,
+            self._add_ma_arrangement_features,
+            self._add_rsi,
+            self._add_macd,
+            self._add_bollinger_bands,
+            self._add_atr,
+            self._add_volume_indicators,
+            self._add_momentum_features,
+            self._add_volatility_features,
+            self._add_high_low_features,
+            self._add_short_term_momentum,
+            self._add_risk_adjusted_features,
+            self._add_adx,
+            self._add_stochastic,
+            self._add_mfi,
+            self._add_cci,
+            self._add_streak_features,
+            self._add_pattern_features,
+            self._add_ma120,
+            self._add_ma_slope,
+            self._add_deviation_features,
+            self._add_macd_cross_features,
+            self._add_macd_divergence,
+            self._add_volume_patterns,
+            self._add_candlestick_patterns,
+            self._add_oyty_pattern,
+            self._add_bottom_volume_surge,
+            self._add_box_features,
+            self._add_support_resistance,
+            self._add_breakout_features,
+            self._add_ma_convergence,
+            self._add_composite_signals,
+            self._add_vwap,
+            self._add_aroon,
+            self._add_accumulation_distribution,
+            self._add_roc,
+            self._add_dmi,
+            self._add_lag_features,
+            self._add_rolling_features,
+            self._add_cross_asset_features,
+            self._add_interaction_features,
+        )
+
+        for index, step in enumerate(steps, start=1):
+            step(df)
+            if index % CONSOLIDATE_EVERY == 0:
+                # Each step appends columns one at a time; past ~100 blocks
+                # pandas warns and every further insert gets slower. A copy
+                # merges the blocks again, which is much cheaper than the
+                # fragmented inserts it avoids.
+                df = df.copy()
+
         df = self._defragment_dataframe(df)
         self._clean_and_fill(df)
 
@@ -205,11 +221,11 @@ class TechnicalFeatures(BaseFeatureExtractor):
         """Defragment DataFrame by copying all columns at once.
 
         After many individual column insertions, pandas DataFrames become
-        fragmented (block manager has many small blocks). This method
-        consolidates all columns into a single contiguous block, improving
-        memory layout and downstream performance.
+        fragmented (block manager has many small blocks). Only a deep copy
+        consolidates them - a shallow copy keeps the same blocks - so this
+        returns a deep copy before the whole-frame cleaning step.
         """
-        return df.copy(deep=False)
+        return df.copy()
 
     def _prepare_base_df(self, data: pd.DataFrame, stock_code: str) -> pd.DataFrame:
         """Prepare base DataFrame with price columns."""
@@ -794,8 +810,33 @@ class TechnicalFeatures(BaseFeatureExtractor):
 
         # Clip each column to its own expanding (past-only) 1%/99% quantiles,
         # shifted one day so the current row is not clipped by itself.
-        for col in numeric_cols:
-            s = df[col]
-            lower = s.expanding(min_periods=60).quantile(0.01).shift(1)
-            upper = s.expanding(min_periods=60).quantile(0.99).shift(1)
-            df[col] = s.clip(lower=lower, upper=upper)
+        # Done on the whole block at once: the per-column loop fragmented the
+        # frame and was the single hottest step of extract() (~2/3 of runtime).
+        block = df[numeric_cols]
+        lower = block.expanding(min_periods=60).quantile(0.01).shift(1)
+        upper = block.expanding(min_periods=60).quantile(0.99).shift(1)
+
+        # Float columns go through numpy (about 3x faster than DataFrame.clip).
+        # Integer columns must stay on pandas: when a fractional bound binds,
+        # pandas upcasts that column to float (1 -> 0.83) while a numpy round
+        # trip back to int would truncate it to 0.
+        float_cols = [c for c in numeric_cols if block[c].dtype == np.float64]
+        float_set = set(float_cols)
+        int_cols = [c for c in numeric_cols if c not in float_set]
+
+        clipped = pd.DataFrame(index=df.index)
+        if float_cols:
+            values = block[float_cols].to_numpy(dtype=float, copy=True)
+            low = lower[float_cols].to_numpy(dtype=float)
+            high = upper[float_cols].to_numpy(dtype=float)
+            # NaN bounds (the warm-up rows) compare False, so those rows keep
+            # their original value - same as pandas clip.
+            np.copyto(values, low, where=values < low)
+            np.copyto(values, high, where=values > high)
+            clipped = pd.DataFrame(values, index=df.index, columns=float_cols)
+        if int_cols:
+            clipped[int_cols] = block[int_cols].clip(
+                lower=lower[int_cols], upper=upper[int_cols]
+            )
+
+        df[numeric_cols] = clipped[numeric_cols]
