@@ -331,6 +331,56 @@ def high_prob_day_note(etf_volume, calendar):
             "。这些窗口实测次日上涨概率 >55%，其余日子方向信号仅 ~52%，宜降低操作频率。</div>")
 
 
+def top_picks_card(rows):
+    """1-2 buys and 1-2 sells for today, ranked by measured reliability.
+
+    Reliability comes from the per-stock rule's measured 1-day hit rate, trend
+    gap and 20d momentum. These are suggestions at the measured ~52% baseline,
+    not guarantees.
+    """
+    ups = [r for r in rows if (r.get("direction") or "").upper() == "UP"
+           and r.get("trend_ma50") == "up"]
+    downs = [r for r in rows if (r.get("direction") or "").upper() == "DOWN"
+             and r.get("trend_ma50") == "down"]
+
+    def rel(r):
+        h = r.get("rule_hit_rate")
+        return h if h is not None else 0.5
+
+    def score_up(r):
+        return rel(r) + (r.get("trend_gap") or 0) + (r.get("momentum_20d") or 0)
+
+    def score_down(r):
+        return rel(r) + abs(r.get("trend_gap") or 0) + abs(r.get("momentum_20d") or 0)
+
+    ups.sort(key=score_up, reverse=True)
+    downs.sort(key=score_down, reverse=True)
+
+    def fmt(r, side):
+        det = (r.get("bullish_details") if side == "buy" else r.get("bearish_details")) or []
+        why = "；".join(f["text"] for f in det[:2]) or "无"
+        hit = r.get("rule_hit_rate")
+        hit_str = f"该股实测 {hit:.0%}" if hit is not None else "样本不足"
+        gap = r.get("trend_gap")
+        mom = r.get("momentum_20d")
+        gap_str = f"MA50 {gap:+.1%}" if gap is not None else "-"
+        mom_str = f"20日动量 {mom:+.1%}" if mom is not None else "-"
+        return (f"<div class='kv'><div class='k'>{side} · {r['stock_code']} "
+                f"{html.escape(r.get('stock_name', ''))}</div>"
+                f"<div class='v'>{gap_str} · {mom_str} · {hit_str}</div>"
+                f"<div class='why'>原因：{html.escape(why)}</div></div>")
+
+    cards = [fmt(r, "buy") for r in ups[:2]] + [fmt(r, "sell") for r in downs[:2]]
+    if not cards:
+        return ""
+    return (
+        "<div class='card' style='margin-bottom:16px'>"
+        "<div style='font-size:13px;color:var(--muted);margin-bottom:8px'>"
+        "今日操作参考（按方向 + 实测命中率 + 趋势强度排序 · 仅供研究，非投资建议）</div>"
+        "<div class='grid'>" + "".join(cards) + "</div></div>"
+    )
+
+
 def commentary_card(c):
     if not c or not c.get("text"):
         return ""
@@ -424,7 +474,8 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
     return TEMPLATE.format(date=generated[:10], generated=generated,
                            target=target or "-", table=table,
                            regime="",  # per-stock page: hide the exposure strip
-                           commentary=commentary_card(commentary) + high_prob_day_note(etf_volume, calendar),
+                           commentary=top_picks_card(rows) + commentary_card(commentary)
+                           + high_prob_day_note(etf_volume, calendar),
                            review=review_card(review),
                            hk_gap=hk_gap_card(hk_gap),
                            etf_volume=etf_volume_card(etf_volume),
