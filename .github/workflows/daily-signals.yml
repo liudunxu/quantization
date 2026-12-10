@@ -68,8 +68,19 @@ jobs:
           cache: pip
       - name: Install dependencies
         run: pip install -r requirements.txt
+      # Parallel scanning has segfaulted in native code before (exit 139), which
+      # left signals.json empty and published an empty page. Write to a temp file
+      # so a half-written run can never be picked up, and fall back to a serial
+      # scan if the parallel one dies.
       - name: Scan watchlist (retrain models)
-        run: python scripts/scan.py --slow --jobs 4 --min-confidence 0 --top 100 --output json > signals.json
+        run: |
+          if python scripts/scan.py --slow --jobs 4 --min-confidence 0 --top 100 --output json > signals.tmp.json; then
+            mv signals.tmp.json signals.json
+          else
+            echo "::warning::parallel scan failed; retrying serially"
+            python scripts/scan.py --slow --jobs 1 --min-confidence 0 --top 100 --output json > signals.tmp.json \
+              && mv signals.tmp.json signals.json
+          fi
         continue-on-error: true
       - name: Market regime (basket trend -> suggested exposure)
         run: python scripts/market_regime.py --max-stocks 60 --out market_regime.json
