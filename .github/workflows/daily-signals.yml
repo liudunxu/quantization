@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # the daily run appends the signal ledger back to the repo
+  contents: read    # the ledger lives in Supabase; the repo is no longer written
   pages: write
   id-token: write
 
@@ -115,15 +115,6 @@ jobs:
         continue-on-error: true
       - name: Build static report
         run: python scripts/build_report.py signals.json site/ market_regime.json commentary.json signal_stats.json review.json hk_gap.json etf_volume.json calendar.json
-      - name: Persist signal ledger
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add ledger/signal_opinions.jsonl
-          git diff --cached --quiet || git commit -m "chore: signal ledger $(date -u +%F)"
-          git pull --rebase origin main || true
-          git push || true
-        continue-on-error: true
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site/

@@ -41,6 +41,7 @@ models/*.joblib
 *.csv
 *.parquet
 catboost_info/
+ledger/
 
 # Logs
 *.log

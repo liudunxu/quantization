@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Persistent signal-opinion ledger + measured hit rates.
 
-Opinions are append-only and immutable (ledger/signal_opinions.jsonl): one line per
-(date, code, indicator, direction). Hit rates are derived, recomputed each run
-from the ledger plus price history — nothing else needs to be persisted.
+Opinions are append-only and immutable: one row per (date, code, indicator,
+direction), stored in the Supabase `opinions` table. Without Supabase credentials
+the same rows fall back to a local JSONL file, which the repo no longer tracks.
+Hit rates are derived, recomputed each run from the ledger plus price history —
+nothing else needs to be persisted.
 
 Commands:
     record   --signals signals.json          append today's emitted opinions
     backfill --days 250 --max-stocks 60      seed history by replaying the rules
     stats    --out signal_stats.json         evaluate completed windows, aggregate
-    migrate  --source live                    push the JSONL history into Supabase
+    migrate  --source live                    re-seed Supabase from a local JSONL
 
 A rule's output on a past date IS the opinion it would have emitted that day, so
 backfill-by-replay is equivalent to having recorded it live.

@@ -138,8 +138,9 @@ flowchart LR
   不足则回退到启发式分类（趋势/动量 > 确认/风险 > 震荡，依据 §8）并标注「启发式」。
   定义在 `src/predictors/indicator_guide.py`。
 - **信号台账**（`scripts/signal_ledger.py`，借鉴 daily_stock_analysis 的 Skill Opinion Outcome）：
-  每日把实际发出的观点 `(日期, 代码, 指标, 方向)` 追加进 `ledger/signal_opinions.jsonl`（不可变、
-  去重），工作流提交回仓库。命中率是派生量，每次从台账 + 价格重算：方向一致且收益非零才算 hit，
+  每日把实际发出的观点 `(日期, 代码, 指标, 方向)` 写进 Supabase `opinions` 表（不可变、
+  按 `(日期, 代码, 指标)` 去重）；没有 Supabase 凭据时回退到本地 JSONL（不再提交进仓库）。
+  命中率是派生量，每次从台账 + 价格重算：方向一致且收益非零才算 hit，
   零收益算 miss；按 指标 × 期限（5/10 日）分桶，**样本 ≥30 才公布命中率**，否则只给计数。
   `backfill` 用历史重放补齐（规则在某天的输出即当天会发出的观点，等价于实时记录）。
   页面因素旁显示「实测 1 日命中率（n=…）」，`api.json.signal_stats` 同步提供。

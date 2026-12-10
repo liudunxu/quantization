@@ -78,8 +78,9 @@ python scripts/build_report.py signals.json site/ market_regime.json
 - **AI 市场点评（可选）**：每次运行自动从 OpenRouter 免费模型里挑一个能用的，对当日信号做一段
   描述性总结（不预测涨跌、不给买卖建议）。无 key / 无可用模型 / 调用失败都会跳过，不阻塞报告。
   `api.json` 的 `commentary` 字段同步提供。
-- **信号台账 + 实测命中率**：每日发出的观点追加进 `ledger/signal_opinions.jsonl`（工作流自动提交），
-  按 指标 × 1/5/10 日 后验命中率，样本 ≥30 才公布；页面因素旁与 `api.json.signal_stats` 展示。
+- **信号台账 + 实测命中率**：每日发出的观点写入 Supabase `opinions` 表（不可变、按
+  `(日期, 代码, 指标)` 去重），按 指标 × 1/5/10 日 后验命中率，样本 ≥30 才公布；
+  页面因素旁与 `api.json.signal_stats` 展示。历史重放的意见标记 `source=replay`。
 - **昨日复盘**：同一趟开盘前的运行里，用昨日收盘结果给昨日发出的趋势方向打分
   （`scripts/review.py`），页面顶部「昨日复盘」卡片 + `api.json.review`。
   注意：命中率**未扣交易成本**；实测 1 日命中率约 52%，不足以单独作为买卖依据。
