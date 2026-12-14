@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Review the previous session's published trend calls against what happened.
+"""Review published trend calls with research and executable return measures.
 
-Runs in the same pre-open workflow: by then yesterday's close is final, so the
-call made yesterday morning (from the prior close) can be scored against
-yesterday's actual move. No second workflow / cron needed.
+The original close-to-close direction score is kept as a research metric. A
+separate long-only execution summary enters at the next open, observes A-share
+T+1, and deducts a stated round-trip cost. DOWN calls are risk-avoidance notes,
+not assumed short positions.
 
 Usage:
     python scripts/review.py --out review.json
@@ -14,6 +15,7 @@ import json
 import sys
 import warnings
 from datetime import datetime, timedelta, timezone
+from math import isfinite
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -21,61 +23,163 @@ warnings.filterwarnings("ignore")
 
 import pandas as pd  # noqa: E402
 
-from scripts.signal_ledger import load_opinions  # noqa: E402
+from scripts.signal_ledger import _market_of, load_opinions  # noqa: E402
 from src.data_providers import fetch_stock_data  # noqa: E402
 
 
-def build_review(opinions, closes):
-    """Score the latest session whose outcome is known (today's call is not yet)."""
+def _closes(data):
+    return data if isinstance(data, pd.Series) else data["close"]
+
+
+def _exact_index(series, date):
+    return series.index.get_indexer([pd.Timestamp(date)])[0]
+
+
+def _execution(opinion, data, cost_bps):
+    """Executable OHLC return; no same-day exit after an A-share purchase."""
+    if not isinstance(data, pd.DataFrame) or "open" not in data:
+        return {}
+    close = data["close"]
+    idx = _exact_index(close, opinion["date"])
+    entry_idx = idx + 1
+    a_share = _market_of(opinion["code"]) == "a_share"
+    exit_idx = idx + 2 if a_share else entry_idx
+    if idx < 0 or exit_idx >= len(data):
+        return {}
+    entry = float(data["open"].iloc[entry_idx])
+    exit_price = float(data["open"].iloc[exit_idx] if a_share
+                       else close.iloc[exit_idx])
+    if not (isfinite(entry) and isfinite(exit_price) and entry > 0 and exit_price > 0):
+        return {}
+    gross = exit_price / entry - 1
+    return {
+        "entry_date": data.index[entry_idx].strftime("%Y-%m-%d"),
+        "exit_date": data.index[exit_idx].strftime("%Y-%m-%d"),
+        "gross_return": gross,
+        # Long-only: a DOWN call avoids/reduces exposure; it is not a short.
+        "net_return": gross - cost_bps / 10000 if opinion["direction"] > 0 else None,
+    }
+
+
+def _execution_summary(calls, bars, cost_bps):
+    rows = []
+    for o in calls:
+        if o["direction"] <= 0 or (o.get("source") or "live") != "live":
+            continue
+        data = bars.get(o["code"])
+        if data is None:
+            continue
+        result = _execution(o, data, cost_bps)
+        if result.get("net_return") is not None:
+            rows.append((_market_of(o["code"]), result))
+
+    def summarize(selected):
+        return {
+            "n": len(selected),
+            "mean_gross_return": (sum(x["gross_return"] for x in selected) / len(selected)
+                                  if selected else None),
+            "mean_net_return": (sum(x["net_return"] for x in selected) / len(selected)
+                                if selected else None),
+        }
+
+    trades = [x for _, x in rows]
+    return {
+        "cost_bps": cost_bps,
+        **summarize(trades),
+        "by_market": {m: summarize([x for market, x in rows if market == m])
+                      for m in sorted({market for market, _ in rows})},
+    }
+
+
+def _research_stats(rows):
+    return {
+        "n": len(rows),
+        "hits": sum(x["hit"] for x in rows),
+        "hit_rate": round(sum(x["hit"] for x in rows) / len(rows), 4) if rows else None,
+        "mean_actual": (sum(x["actual"] for x in rows) / len(rows)) if rows else None,
+    }
+
+
+def build_review(opinions, bars, cost_bps=20):
+    """Score the latest known session and summarize all executable live calls."""
     calls = [o for o in opinions if o.get("indicator") == "_trend"]
     if not calls:
         return None
     for date in sorted({o["date"] for o in calls}, reverse=True):
+        date_calls = [x for x in calls if x["date"] == date]
         rows, hits = [], 0
-        for o in (x for x in calls if x["date"] == date):
-            s = closes.get(o["code"])
-            if s is None:
+        for o in date_calls:
+            data = bars.get(o["code"])
+            if data is None:
                 continue
-            idx = s.index.get_indexer([pd.Timestamp(date)], method="pad")[0]
+            s = _closes(data)
+            idx = _exact_index(s, date)
             if idx < 0 or idx + 1 >= len(s):
-                continue  # outcome not available yet
+                continue  # exact signal bar and outcome are both required
             ret = float(s.iloc[idx + 1] / s.iloc[idx] - 1)
+            if not isfinite(ret):
+                continue
             hit = ret != 0 and (ret > 0) == (o["direction"] > 0)
             hits += int(hit)
-            rows.append({"code": o["code"], "predicted": o["direction"],
-                         "actual": round(ret, 4), "hit": hit})
+            row = {"code": o["code"], "predicted": o["direction"],
+                   "actual": round(ret, 4), "hit": hit,
+                   "entry_date": None, "exit_date": None,
+                   "gross_return": None, "net_return": None}
+            row.update(_execution(o, data, cost_bps))
+            rows.append(row)
         if rows:
             rows.sort(key=lambda r: r["actual"])
-            return {"date": date, "n": len(rows), "hits": hits,
-                    "hit_rate": round(hits / len(rows), 4), "rows": rows}
+            return {
+                "date": date, "n": len(rows), "hits": hits,
+                "hit_rate": round(hits / len(rows), 4),
+                "emitted": len(date_calls), "scored": len(rows),
+                "missing": len(date_calls) - len(rows),
+                "by_direction": {
+                    side: _research_stats([x for x in rows if x["predicted"] == direction])
+                    for side, direction in (("UP", 1), ("DOWN", -1))
+                },
+                "by_market": {
+                    market: _research_stats([x for x in rows
+                                             if _market_of(x["code"]) == market])
+                    for market in sorted({_market_of(x["code"]) for x in rows})
+                },
+                "execution": _execution_summary(calls, bars, cost_bps),
+                "rows": rows,
+            }
     return None
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
-    ap.add_argument("--days", type=int, default=30)
+    ap.add_argument("--days", type=int, default=400)
+    ap.add_argument("--cost-bps", type=int, default=20,
+                    help="round-trip cost deducted from executable long returns")
     args = ap.parse_args()
 
     opinions = load_opinions(indicator="_trend")
     calls = [o for o in opinions if o.get("indicator") == "_trend"]
-    closes = {}
+    bars = {}
     for c in sorted({o["code"] for o in calls}):
         try:
             df = fetch_stock_data(c, days=args.days)
             if df is None or df.empty:
                 continue
-            s = df.set_index(pd.to_datetime(df["date"]))["close"].astype(float)
-            closes[c] = s[~s.index.duplicated(keep="last")].sort_index()
+            idx = pd.to_datetime(df["date"]).dt.normalize()
+            columns = [c for c in ("open", "close") if c in df]
+            frame = df[columns].copy()
+            frame.index = idx
+            frame = frame[~frame.index.duplicated(keep="last")].sort_index()
+            bars[c] = frame if "open" in frame else frame["close"]
         except Exception as e:
             print(f"  skip {c}: {str(e)[:60]}", file=sys.stderr)
-    review = build_review(opinions, closes)
+    review = build_review(opinions, bars, cost_bps=args.cost_bps)
     cst = timezone(timedelta(hours=8))
     payload = {"generated": datetime.now(cst).strftime("%Y-%m-%d %H:%M"), "review": review}
-    Path(args.out).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    Path(args.out).write_text(json.dumps(payload, ensure_ascii=False, allow_nan=False), encoding="utf-8")
     if review:
         print(f"review written: {review['date']} {review['hits']}/{review['n']} "
-              f"= {review['hit_rate']:.1%}")
+              f"= {review['hit_rate']:.1%}; coverage {review['scored']}/{review['emitted']}")
     else:
         print("review written: no scorable calls yet")
 

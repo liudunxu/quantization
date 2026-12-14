@@ -3,6 +3,7 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -50,6 +51,19 @@ class TestBasketRegime(unittest.TestCase):
         # last kept date is dates[-2]: A=(10+20*298/299)/10, B=C=20/10 on base 10
         a_norm = (10 + 20 * 298 / 299) / 10
         self.assertAlmostEqual(reg["basket"], (a_norm + 2.0 + 2.0) / 3, places=6)
+
+
+class TestComputeUniverse(unittest.TestCase):
+    def test_default_watchlist_is_not_truncated(self):
+        import scripts.market_regime as mr
+        dates = pd.bdate_range("2026-01-01", periods=120)
+        codes = ["000001.SH", "000002.SH", "000003.SH", "0700.HK"]
+        with mock.patch("scripts.scan.load_watchlist", return_value=codes), \
+             mock.patch.object(mr, "fetch_stock_data", return_value=_df(dates, 10, 20)) as fetch, \
+             mock.patch.object(mr, "etf_volume_spike", return_value=[]):
+            result = mr.compute_market_regime()
+        self.assertEqual(fetch.call_count, len(codes))
+        self.assertEqual(result["markets"]["A股"]["expected"], 3)
 
 
 class TestSpikeFloor(unittest.TestCase):

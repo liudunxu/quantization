@@ -1,8 +1,12 @@
 """Unit tests for feature engineering."""
 
 import sys
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -104,6 +108,155 @@ class TestTechnicalFeatures(unittest.TestCase):
         # ATR should be positive
         atr_values = atr.dropna()
         self.assertTrue((atr_values > 0).all())
+
+
+class TestPriceFeatureCacheSession(unittest.TestCase):
+    def test_future_intraday_cache_is_purged_after_replacement(self):
+        from src.features.technical import TechnicalFeatures
+        cached = pd.DataFrame({"date": pd.bdate_range(end="2026-12-14", periods=5)})
+        completed = pd.DataFrame({"date": pd.bdate_range(end="2026-12-11", periods=4),
+                                  "close": [1.0] * 4})
+        cache = mock.Mock()
+        cache.get.return_value = cached
+        cache.merge_and_update.side_effect = lambda _code, _kind, df, _params: df
+        tech = TechnicalFeatures(cache)
+        with mock.patch("src.data_providers.fetch_stock_data.reference_date",
+                        return_value="2026-12-11"), \
+             mock.patch.object(tech, "extract", return_value=completed):
+            out = tech.get_or_extract("600000.SH", days=4)
+        cache.delete_by_type.assert_called_once_with("600000.SH", "technical")
+        self.assertEqual(str(out["date"].max().date()), "2026-12-11")
+    def test_raw_incremental_cache_drops_intraday_row(self):
+        from src.features.technical import TechnicalFeatures
+        raw = pd.DataFrame({"date": pd.bdate_range(end="2026-12-14", periods=5),
+                            "close": [1.0] * 5})
+        completed = pd.DataFrame({"date": pd.bdate_range(end="2026-12-11", periods=15),
+                                  "close": [1.0] * 15})
+        cache = mock.Mock()
+        cache.get.return_value = raw
+        tech = TechnicalFeatures(cache)
+        with mock.patch("src.data_providers.fetch_stock_data.reference_date",
+                        return_value="2026-12-11"), \
+             mock.patch("src.features.technical.fetch_stock_data", return_value=completed) as fetch:
+            out = tech._fetch_with_incremental("600000.SH", days=4)
+        self.assertEqual(fetch.call_args.kwargs["days"], 15)
+        stored = cache.set.call_args.args[2]
+        self.assertLessEqual(stored["date"].max(), pd.Timestamp("2026-12-11"))
+        self.assertEqual(str(out["date"].max().date()), "2026-12-11")
+
+
+class TestMarketFeaturesCache(unittest.TestCase):
+    """Test raw index reuse across stocks and threads."""
+
+    def setUp(self):
+        from src.features.market import MarketFeatures
+
+        self.market = MarketFeatures(None)
+        prices = np.arange(100, dtype=float) + 100
+        self.index_data = pd.DataFrame(
+            {
+                "date": pd.bdate_range("2026-07-01", periods=100),
+                "close": prices,
+                "open": prices - 1,
+                "high": prices + 2,
+                "low": prices - 2,
+                "volume": np.arange(100) + 1000,
+            }
+        )
+
+    def test_a_shares_share_and_invalidate_by_window_and_session(self):
+        with mock.patch(
+            "src.features.market.fetch_index_data", return_value=self.index_data
+        ) as fetch, mock.patch(
+            "src.features.market.reference_date", return_value="2026-12-11"
+        ) as session:
+            first = self.market.extract("600000.SH", days=30)
+            second = self.market.extract("000001.SZ", days=30)
+
+            self.assertEqual(fetch.call_count, 1)
+            fetch.assert_called_once_with("000001", days=90)
+            pd.testing.assert_frame_equal(
+                first.drop(columns="stock_code"), second.drop(columns="stock_code")
+            )
+            self.assertEqual(first["stock_code"].unique().tolist(), ["600000.SH"])
+            self.assertEqual(second["stock_code"].unique().tolist(), ["000001.SZ"])
+
+            self.market.extract("600000.SH", days=40)
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(fetch.call_args, mock.call("000001", days=100))
+
+            session.return_value = "2026-12-14"
+            self.market.extract("600000.SH", days=40)
+            self.assertEqual(fetch.call_count, 3)
+
+    def test_concurrent_a_shares_use_single_fetch(self):
+        barrier = threading.Barrier(2)
+
+        def extract(stock_code):
+            barrier.wait(timeout=5)
+            return self.market.extract(stock_code, days=30)
+
+        def slow_fetch(*args, **kwargs):
+            time.sleep(0.05)
+            return self.index_data.copy()
+
+        with mock.patch(
+            "src.features.market.fetch_index_data", side_effect=slow_fetch
+        ) as fetch, mock.patch(
+            "src.features.market.reference_date", return_value="2026-12-11"
+        ):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                frames = list(pool.map(extract, ["600000.SH", "000001.SZ"]))
+
+        self.assertEqual(fetch.call_count, 1)
+        self.assertFalse(any(frame.empty for frame in frames))
+
+    def test_empty_index_is_not_cached(self):
+        with mock.patch(
+            "src.features.market.fetch_index_data", return_value=pd.DataFrame()
+        ) as fetch, mock.patch(
+            "src.features.market.reference_date", return_value="2026-12-11"
+        ):
+            first = self.market.extract("600000.SH", days=30)
+            second = self.market.extract("600000.SH", days=30)
+
+        self.assertTrue(first.empty)
+        self.assertTrue(second.empty)
+        self.assertEqual(fetch.call_count, 2)
+
+    def test_hk_shares_and_index_code_invalidates(self):
+        with mock.patch(
+            "src.features.market.fetch_stock_data", return_value=self.index_data
+        ) as fetch, mock.patch(
+            "src.features.market.reference_date", return_value="2026-12-11"
+        ):
+            first = self.market.extract("0700.HK", days=30)
+            second = self.market.extract("9988.HK", days=30)
+            self.market.extract("AAPL", days=30)
+            self.market.extract("AAPL", days=30)
+
+        self.assertEqual(fetch.call_count, 3)
+        self.assertEqual(
+            fetch.call_args_list,
+            [mock.call("^HSI", days=90), mock.call("^GSPC", days=90),
+             mock.call("^GSPC", days=90)],
+        )
+        pd.testing.assert_frame_equal(
+            first.drop(columns="stock_code"), second.drop(columns="stock_code")
+        )
+    def test_hk_index_cache_excludes_intraday_bar(self):
+        live = pd.DataFrame({
+            "date": pd.bdate_range(end="2026-12-14", periods=5),
+            "close": [1.0] * 5, "open": [1.0] * 5,
+            "high": [1.0] * 5, "low": [1.0] * 5, "volume": [1.0] * 5,
+        })
+        with mock.patch("src.features.market.fetch_stock_data", return_value=live) as fetch, \
+             mock.patch("src.features.market.reference_date", return_value="2026-12-11"):
+            first = self.market._get_index_data("^HSI", 90)
+            second = self.market._get_index_data("^HSI", 90)
+        self.assertEqual(fetch.call_count, 1)
+        self.assertEqual(str(first["date"].max().date()), "2026-12-11")
+        pd.testing.assert_frame_equal(first, second)
 
 
 class TestFeatureTypes(unittest.TestCase):

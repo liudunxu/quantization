@@ -1,11 +1,13 @@
 """Market-wide features extractor."""
 
+import threading
 from typing import Optional
 
 import numpy as np
 import pandas as pd
 
 from ..data_providers import fetch_index_data, fetch_stock_data
+from ..data_providers.fetch_stock_data import reference_date
 from ..utils.cache import FeatureCache
 from ..utils.stock_info import StockInfoResolver
 from .base import BaseFeatureExtractor
@@ -17,6 +19,35 @@ class MarketFeatures(BaseFeatureExtractor):
     def __init__(self, cache: Optional[FeatureCache] = None):
         """Initialize MarketFeatures."""
         super().__init__(cache)
+        self._index_cache = {}
+        self._index_cache_lock = threading.Lock()
+
+    def _get_index_data(self, index_code: str, days: int) -> pd.DataFrame:
+        # reference_date implements CN/HK completed sessions. Do not reuse it
+        # across a US close, where the same key could otherwise hold stale bars.
+        if index_code != "^HSI" and not index_code.endswith((".SH", ".SZ")):
+            return fetch_stock_data(index_code, days=days)
+        cache_key = (index_code, days, reference_date(index_code))
+        with self._index_cache_lock:
+            cached = self._index_cache.get(cache_key)
+            if cached is not None:
+                return cached.copy()
+
+            # Use dedicated index fetcher for A-share indices, general fetcher otherwise
+            if index_code.endswith(".SH") or index_code.endswith(".SZ"):
+                index_data = fetch_index_data(index_code.split(".")[0], days=days)
+            else:
+                index_data = fetch_stock_data(index_code, days=days)
+            if not index_data.empty:
+                cutoff = pd.Timestamp(reference_date(index_code))
+                index_data = index_data.loc[
+                    pd.to_datetime(index_data["date"]).dt.normalize() <= cutoff
+                ].copy()
+            if not index_data.empty:
+                if len(self._index_cache) >= 8:
+                    self._index_cache.pop(next(iter(self._index_cache)))
+                self._index_cache[cache_key] = index_data.copy()
+            return index_data.copy()
 
     @property
     def feature_type(self) -> str:
@@ -33,11 +64,7 @@ class MarketFeatures(BaseFeatureExtractor):
         except ValueError:
             index_code = "^GSPC"
 
-        # Use dedicated index fetcher for A-share indices, general fetcher otherwise
-        if index_code.endswith(".SH") or index_code.endswith(".SZ"):
-            index_data = fetch_index_data(index_code.split(".")[0], days=days + 60)
-        else:
-            index_data = fetch_stock_data(index_code, days=days + 60)
+        index_data = self._get_index_data(index_code, days + 60)
         if index_data.empty:
             return pd.DataFrame()
 

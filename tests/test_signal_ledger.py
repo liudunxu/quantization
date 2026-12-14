@@ -51,6 +51,13 @@ class TestEvaluate(unittest.TestCase):
         self.assertEqual((key, h, direction), ("ma", 5, 1))
         self.assertAlmostEqual(ret, 105 / 100 - 1)
 
+    def test_missing_signal_date_is_not_padded(self):
+        dates = pd.bdate_range("2026-01-01", periods=4)
+        closes = {"X": pd.Series(range(100, 104), index=dates, dtype=float)}
+        opinions = [{"date": "2026-01-03", "code": "X",
+                     "indicator": "ma", "direction": 1}]
+        self.assertEqual(list(evaluate(opinions, closes, horizons=(1,))), [])
+
 
 class TestLedgerIO(unittest.TestCase):
     def test_append_is_deduped_and_immutable(self):
@@ -68,12 +75,16 @@ class TestLedgerIO(unittest.TestCase):
         ops = opinions_from_signals(rows)
         self.assertEqual([(o["indicator"], o["direction"]) for o in ops],
                          [("ma", 1), ("rsi", -1)])
+    def test_neutral_headline_does_not_record_ma50_fallback(self):
+        rows = [{"prediction_date": "2026-12-08", "stock_code": "X",
+                 "direction": "NEUTRAL", "trend_ma50": "up"}]
+        self.assertEqual(opinions_from_signals(rows), [])
 
 
 class TestReportHitRate(unittest.TestCase):
     def test_rate_shown_only_above_gate(self):
         from scripts.build_report import hit_rate_str
-        stats = {"indicators": {
+        stats = {"live_indicators": {
             "ma": {"h1": {"n": 120, "hit_rate": 0.58}},
             "rsi": {"h1": {"n": 12, "hit_rate": None}},
         }}
@@ -82,12 +93,26 @@ class TestReportHitRate(unittest.TestCase):
         self.assertIn("不足 30", hit_rate_str(stats, "rsi"))
         self.assertEqual(hit_rate_str(stats, "unknown"), "")
         self.assertEqual(hit_rate_str(None, "ma"), "")
+    def test_live_measurements_override_replay_pool(self):
+        from scripts.build_report import hit_rate_str, importance_tier
+        stats = {
+            "indicators": {"ma": {"h1": {"n": 1000, "hit_rate": 0.58}}},
+            "live_indicators": {"ma": {"h1": {"n": 100, "hit_rate": 0.42}}},
+        }
+        self.assertEqual(importance_tier(stats, "ma", 3), (1, True))
+        self.assertIn("42%", hit_rate_str(stats, "ma"))
+        self.assertIn("实时记录", hit_rate_str(stats, "ma"))
+    def test_legacy_replay_pool_is_not_mislabeled_as_live(self):
+        from scripts.build_report import hit_rate_str, importance_tier
+        stats = {"indicators": {"ma": {"h1": {"n": 1000, "hit_rate": 0.58}}}}
+        self.assertEqual(hit_rate_str(stats, "ma"), "")
+        self.assertEqual(importance_tier(stats, "ma", 3), (3, False))
 
 
 class TestImportanceTier(unittest.TestCase):
     def test_measured_rate_overrides_heuristic(self):
         from scripts.build_report import importance_tier
-        stats = {"indicators": {
+        stats = {"live_indicators": {
             "ma": {"h1": {"n": 100, "hit_rate": 0.505}},   # heuristic 3 -> mid
             "atr": {"h1": {"n": 100, "hit_rate": 0.567}},  # heuristic 2 -> high
             "volume": {"h1": {"n": 100, "hit_rate": 0.424}},  # -> low
@@ -117,6 +142,55 @@ class TestReview(unittest.TestCase):
         self.assertEqual(r["n"], 2)             # indicator opinions excluded
         self.assertEqual(r["hits"], 1)          # X up (hit), Y down (miss)
         self.assertEqual(r["hit_rate"], 0.5)
+        self.assertEqual(r["emitted"], 2)
+        self.assertEqual(r["scored"], 2)
+        self.assertEqual(r["missing"], 0)
+
+    def test_execution_uses_next_open_and_a_share_t_plus_one(self):
+        from scripts.review import build_review
+        dates = pd.bdate_range("2026-01-01", periods=6)
+        bars = {"X.SH": pd.DataFrame({
+            "open": [100, 101, 102, 103, 104, 105],
+            "close": [100, 102, 101, 103, 104, 105],
+        }, index=dates, dtype=float)}
+        ops = [{"date": dates[2].strftime("%Y-%m-%d"), "code": "X.SH",
+                "indicator": "_trend", "direction": 1, "source": "live"}]
+        r = build_review(ops, bars, cost_bps=20)
+        row = r["rows"][0]
+        self.assertEqual(row["entry_date"], dates[3].strftime("%Y-%m-%d"))
+        self.assertEqual(row["exit_date"], dates[4].strftime("%Y-%m-%d"))
+        self.assertAlmostEqual(row["gross_return"], 104 / 103 - 1)
+        self.assertAlmostEqual(row["net_return"], 104 / 103 - 1 - 0.002)
+        self.assertEqual(r["execution"]["n"], 1)
+        self.assertAlmostEqual(r["execution"]["mean_net_return"], 104 / 103 - 1 - 0.002)
+        from scripts.build_report import review_card
+        card = review_card({"review": r})
+        self.assertIn("可执行模拟 1 笔", card)
+        self.assertIn("扣 20bp", card)
+
+    def test_down_call_is_not_counted_as_short_profit(self):
+        from scripts.review import build_review
+        dates = pd.bdate_range("2026-01-01", periods=5)
+        bars = {"X.SH": pd.DataFrame({
+            "open": [100, 100, 100, 100, 100],
+            "close": [100, 100, 100, 100, 100],
+        }, index=dates, dtype=float)}
+        ops = [{"date": dates[1].strftime("%Y-%m-%d"), "code": "X.SH",
+                "indicator": "_trend", "direction": -1, "source": "live"}]
+        r = build_review(ops, bars)
+        self.assertIsNone(r["rows"][0]["net_return"])
+        self.assertEqual(r["execution"]["n"], 0)
+
+    def test_nan_outcome_is_missing_not_a_down_hit(self):
+        from scripts.review import build_review
+        dates = pd.bdate_range("2026-01-01", periods=5)
+        bars = {"X.SH": pd.DataFrame({
+            "open": [100, 100, 100, 100, 100],
+            "close": [100, 100, float("nan"), 100, 100],
+        }, index=dates, dtype=float)}
+        ops = [{"date": dates[1].strftime("%Y-%m-%d"), "code": "X.SH",
+                "indicator": "_trend", "direction": -1, "source": "live"}]
+        self.assertIsNone(build_review(ops, bars))
 
     def test_no_calls_returns_none(self):
         from scripts.review import build_review

@@ -9,8 +9,12 @@ Suggested exposure: ramp on the MA50 gap, in 25% steps (+3% -> 100%, 0 -> 50%,
 -3% -> 0%) — beat the 0/100 rule on Sharpe, drawdown and turnover — then scaled
 down when the basket's 20-day realized volatility exceeds 15% (no leverage).
 
+Historical evidence is close-to-close research on the watchlist basket, not
+next-open executable performance. The default universe is the full watchlist;
+--max-stocks remains an explicit optional cap.
+
 Usage:
-    python scripts/market_regime.py --max-stocks 60 --out market_regime.json
+    python scripts/market_regime.py --out market_regime.json
 """
 
 import argparse
@@ -78,6 +82,7 @@ def basket_regime(dfs):
     out = {
         "n": len(dfs),
         "contributing": int(norm.iloc[-1].notna().sum()),
+        "data_date": close.index[-1].strftime("%Y-%m-%d"),
         "basket": float(last),
     }
     above_count = 0
@@ -107,7 +112,7 @@ def basket_regime(dfs):
 ETF_VOLUME = ("510300.SH", "510500.SH", "159915.SZ")
 
 
-def etf_volume_spike(days=120, threshold=2.0):
+def etf_volume_spike(days=120, threshold=2.0, session=None):
     """Major equity ETFs trading >2x their 20-day average volume (A-share tilt).
 
     Measured: on such days the next session rises ~61% of the time and holding
@@ -120,6 +125,8 @@ def etf_volume_spike(days=120, threshold=2.0):
             df = fetch_stock_data(code, days=days)
             if df is None or len(df) < 30:
                 continue
+            if session and pd.to_datetime(df["date"]).max().strftime("%Y-%m-%d") != session:
+                continue
             v = df["volume"].astype(float)
             vr = v / v.rolling(20).mean()
             if len(vr) and vr.iloc[-1] > threshold:
@@ -129,21 +136,25 @@ def etf_volume_spike(days=120, threshold=2.0):
     return hit
 
 
-def compute_market_regime(codes=None, days=400, max_stocks=60):
-    """Compute per-market basket regime + suggested exposure (importable)."""
+def compute_market_regime(codes=None, days=400, max_stocks=None):
+    """Compute per-market watchlist basket regime + suggested exposure."""
     from scripts.scan import load_watchlist
     if codes is None:
-        codes = load_watchlist()[:max_stocks]
+        codes = load_watchlist()
+        if max_stocks is not None:
+            codes = codes[:max_stocks]
     groups = {"A股": {}, "港股": {}, "美股": {}}
+    requested = {g: 0 for g in groups}
     for c in codes:
         c = c.strip()
+        g = "A股" if c.endswith((".SH", ".SZ")) else "港股" if c.endswith(".HK") else "美股"
+        requested[g] += 1
         try:
             df = fetch_stock_data(c, days=days)
             if df is None or len(df) < 120:
                 print(f"  skip {c}: {0 if df is None else len(df)} rows (<120)",
                       file=sys.stderr)
                 continue
-            g = "A股" if c.endswith((".SH", ".SZ")) else "港股" if c.endswith(".HK") else "美股"
             groups[g][c] = df.reset_index(drop=True)
         except Exception as e:
             print(f"  skip {c}: {str(e)[:40]}", file=sys.stderr)
@@ -154,8 +165,9 @@ def compute_market_regime(codes=None, days=400, max_stocks=60):
             continue
         reg = basket_regime(dfs)
         if reg:
+            reg["expected"] = requested[g]
             if g == "A股":
-                hit = etf_volume_spike()
+                hit = etf_volume_spike(session=reg["data_date"])
                 reg["spike_etfs"] = hit
                 reg["spike_today"] = bool(hit)
                 if hit:  # volume spike overrides the trend call to full exposure
@@ -166,7 +178,8 @@ def compute_market_regime(codes=None, days=400, max_stocks=60):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--max-stocks", type=int, default=60)
+    ap.add_argument("--max-stocks", type=int, default=None,
+                    help="optional cap; default uses the complete watchlist")
     ap.add_argument("--days", type=int, default=400)
     ap.add_argument("--out", type=str, default=None)
     ap.add_argument("--codes", type=str, default=None)
@@ -183,7 +196,8 @@ def main():
               + f"[波动率 {reg.get('vol20') or 0:.0%}"
               + (f", 趋势仓位 {reg['trend_exposure']:.0%} 已按波动率下调" if scaled else "")
               + f", {reg['trend_strength']}/3 均线上方, "
-              f"有效 {reg.get('contributing', reg['n'])}/{reg['n']} 只]")
+              f"有效 {reg.get('contributing', reg['n'])}/{reg.get('expected', reg['n'])} 只, "
+               f"数据 {reg.get('data_date', '-')}]")
 
     if args.out:
         Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=2))

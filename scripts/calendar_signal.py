@@ -27,8 +27,8 @@ from src.data_providers import fetch_stock_data  # noqa: E402
 
 PROXIES = ("510300.SH", "510500.SH", "159915.SZ")
 PRE_HOLIDAY_GAP_DAYS = 4  # >=4 calendar days to the next session = long holiday
-CAVEAT = ("日历异象会随时间衰减，样本为 3 只宽基 ETF 的历史交易日；"
-          "仅作仓位倾斜参考，不构成投资建议。")
+CAVEAT = ("日历异象会随时间衰减，样本为 3 只宽基 ETF 的历史收盘到收盘数据；"
+          "日期为信号生成日而非预测日，仅作研究，不作为开仓依据。")
 
 
 def trading_calendar():
@@ -86,7 +86,7 @@ def main():
     pooled = []
     for code in PROXIES:
         try:
-            df = fetch_stock_data(code, days=args.days)
+            df = fetch_stock_data(code, days=args.days, min_rows=300)
             if df is None or df.empty:
                 continue
             d = df.set_index(pd.to_datetime(df["date"]))["close"].astype(float)

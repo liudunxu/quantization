@@ -35,6 +35,7 @@ import pandas as pd
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
+from src.data_providers.fetch_stock_data import reference_date
 from src.display import PredictionFormatter
 from src.features.index_features import extract_index_features, get_index_name
 from src.pipelines import DataPipeline, ModelPipeline
@@ -257,14 +258,10 @@ def _apply_strategy(args, stock_strategy, code: str, market: str):
 
 
 def _expected_latest_bar(code: str) -> pd.Timestamp:
-    """Most recent weekday the data should reach (holiday-agnostic).
-
-    Mirrors BaseFeatureExtractor._expected_latest_trading_day: US markets close
-    after CN/HK, so for US codes yesterday's bar is the freshest achievable.
-    """
-    d = pd.Timestamp.today().normalize()
-    if not code.endswith((".SZ", ".SH", ".HK")):
-        d -= pd.Timedelta(days=1)
+    """Latest completed bar: CN/HK close-aware, US previous weekday."""
+    if code.endswith((".SZ", ".SH", ".HK")):
+        return pd.Timestamp(reference_date(code))
+    d = pd.Timestamp.today().normalize() - pd.Timedelta(days=1)
     while d.weekday() >= 5:
         d -= pd.Timedelta(days=1)
     return d
@@ -423,8 +420,8 @@ def run_prediction(
         # (one still reports accuracy 0.34) and were being served as
         # "模型准确率" with no TTL check.
         eval_metrics = {
-            "accuracy": 0.5, "precision_up": 0.5, "recall_up": 0.5, "f1_up": 0.5,
-            "precision_down": 0.5, "recall_down": 0.5, "f1_down": 0.5,
+            "accuracy": None, "precision_up": None, "recall_up": None, "f1_up": None,
+            "precision_down": None, "recall_down": None, "f1_down": None,
         }
     else:
         eval_metrics = _service.model_pipeline.evaluate_metrics(
@@ -529,25 +526,29 @@ def run_prediction(
         from src.predictors.per_stock_strategy import select_rule
         rule, direction, rule_hit = select_rule(df)
         prediction["rule_hit_rate"] = rule_hit
-        if rule and direction:
-            prediction["direction"] = "UP" if direction > 0 else "DOWN"
+        if rule:
+            prediction["direction"] = ("UP" if direction > 0 else
+                                       "DOWN" if direction < 0 else "NEUTRAL")
             prediction["strategy_rule"] = rule
+            prediction["rule_status"] = "selected" if direction else "abstain"
         elif trend in ("up", "down"):
             prediction["direction"] = "UP" if trend == "up" else "DOWN"
+            prediction["rule_status"] = "fallback_ma50"
     elif trend in ("up", "down"):
         prediction["direction"] = "UP" if trend == "up" else "DOWN"
     # NOT a probability: how far the price sits from its own MA50, capped.
     prediction["confidence"] = min(0.5 + abs(gap or 0.0), 0.75)
+    prediction["ma50_strength"] = prediction["confidence"]
     prediction["confidence_basis"] = "ma50_gap"
     prediction["computed_at"] = datetime.now(timezone(timedelta(hours=8))).strftime(
         "%Y-%m-%d %H:%M")
     prediction["from_cache"] = False
-    # ML removed: neutral placeholders so downstream formatters stay valid.
+    # ML removed: explicit nulls prevent placeholders being read as measurements.
     prediction["ml_removed"] = True
     prediction["ml_action"] = "HOLD"
-    prediction["ml_confidence"] = 0.5
+    prediction["ml_confidence"] = None
     for k in ("ml_up_prob", "ml_down_prob", "ml_hold_prob"):
-        prediction[k] = 0.5
+        prediction[k] = None
 
     clean_data = {}
     for key, value in prediction.items():

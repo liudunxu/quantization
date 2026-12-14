@@ -155,10 +155,12 @@ def scan_stocks(
                 "market": pred.get("market", ""),
                 "direction": pred_direction,
                 "confidence": confidence,
+                "ma50_strength": pred.get("ma50_strength", confidence),
+                "confidence_basis": pred.get("confidence_basis"),
                 "current_price": pred.get("current_price", 0),
                 "prediction_date": pred.get("prediction_date", ""),
                 "target_date": pred.get("target_date", ""),
-                "ml_prob_up": pred.get("ml_prob_up", 0.5),
+                "ml_prob_up": pred.get("ml_prob_up"),
                 "technical_signal": pred.get("technical_signal", "NEUTRAL"),
                 "momentum_signal": pred.get("momentum_signal", "NEUTRAL"),
                 "bullish_factors": pred.get("bullish_factors", []),
@@ -171,6 +173,7 @@ def scan_stocks(
                 # which rule actually produced the direction (A-shares pick one
                 # per stock; HK/US fall back to price vs MA50) so the page can say so
                 "strategy_rule": pred.get("strategy_rule"),
+                "rule_status": pred.get("rule_status"),
             }
             if os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_KEY") \
                     and result["prediction_date"]:

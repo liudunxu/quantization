@@ -27,6 +27,14 @@ MARKET_PROVIDER_ORDER = {
 }
 
 
+def _through_session(df: pd.DataFrame, as_of: Optional[str]) -> pd.DataFrame:
+    """Drop bars after the completed session (including live intraday dailies)."""
+    if df.empty or as_of is None:
+        return df
+    dates = pd.to_datetime(df["date"]).dt.normalize()
+    return df.loc[dates <= pd.Timestamp(as_of)].copy()
+
+
 def fetch_realtime_price(stock_code: str) -> Optional[float]:
     """Fetch real-time price for a stock.
 
@@ -115,6 +123,7 @@ class StockDataFetcher:
             ]
         else:
             self.providers = providers
+        self._store_refreshed = set()
 
     def _get_market(self, stock_code: str) -> str:
         """Determine market from stock code."""
@@ -137,7 +146,7 @@ class StockDataFetcher:
 
     def fetch(
         self, stock_code: str, days: int = 120, providers: Optional[List[str]] = None,
-        as_of: Optional[str] = None,
+        as_of: Optional[str] = None, min_rows: Optional[int] = None,
     ) -> pd.DataFrame:
         """Fetch with a Supabase watermark first; only the missing tail hits APIs.
 
@@ -148,51 +157,70 @@ class StockDataFetcher:
             as_of = reference_date(stock_code)
         if os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_KEY"):
             try:
-                return self._fetch_with_store(stock_code, days, providers, as_of)
+                return self._fetch_with_store(stock_code, days, providers, as_of, min_rows)
             except Exception:
                 pass  # store unavailable -> pure network chain
-        return self._fetch_network(stock_code, days, providers, as_of)
+        return self._fetch_network(stock_code, days, providers, as_of, min_rows)
 
-    def _fetch_with_store(self, stock_code, days, providers, as_of):
+    def _fetch_with_store(self, stock_code, days, providers, as_of, min_rows=None):
         from .supabase_store import get_bars, upsert_bars
 
-        stored = get_bars(stock_code)
+        stored = _through_session(get_bars(stock_code), as_of)
+        required = (min(days, 50) if days >= 50 else 1) if min_rows is None else min_rows
         if stored.empty:
-            df = self._fetch_network(stock_code, days, providers, as_of)
+            df = self._fetch_network(stock_code, days, providers, as_of, min_rows)
             if not df.empty:
                 upsert_bars(stock_code, df, source="network")
+                if (as_of is not None and pd.to_datetime(df["date"]).max().normalize()
+                        == pd.Timestamp(as_of)):
+                    self._store_refreshed.add((stock_code, str(as_of)))
             return df
         last = stored["date"].max().normalize()
-        if as_of is None or last >= pd.Timestamp(as_of):
+        refresh_key = (stock_code, str(as_of)) if as_of is not None else None
+        refresh_current = (as_of is not None and last == pd.Timestamp(as_of)
+                           and refresh_key not in self._store_refreshed)
+        if ((as_of is None or last >= pd.Timestamp(as_of)) and len(stored) >= required
+                and not refresh_current):
             return stored.tail(days).reset_index(drop=True)
+        if refresh_current:
+            # A bar stored while the session was live must not become the final
+            # close merely because the clock passed 15:00/16:00. Revalidate it
+            # once per code/session; on failure, fall back to the prior close.
+            stored = stored.loc[stored["date"].dt.normalize() < pd.Timestamp(as_of)].copy()
         # only the gap beyond the watermark is fetched
         gap_days = max(30, days - len(stored))
-        df = self._fetch_network(stock_code, gap_days, providers, as_of)
+        df = self._fetch_network(stock_code, gap_days, providers, as_of, min_rows)
         if not df.empty:
             # Stored bars can sit on an older forward-adjustment basis than a
             # fresh fetch; concatenating them invents a fake jump at the seam.
             from ..utils.cache import detect_adjustment_change
 
-            changed = detect_adjustment_change(stored, df)
+            changed = detect_adjustment_change(stored, df) if not stored.empty else None
             if changed:
                 logger.warning(
                     "[%s] stored bars are on a different adjustment basis "
                     "(max deviation %.2f%% on %s) — refetching the full window",
                     stock_code, changed["max_deviation"] * 100, changed["worst_date"],
                 )
-                full = self._fetch_network(stock_code, days + 20, providers, as_of)
+                full = self._fetch_network(stock_code, days + 20, providers, as_of, min_rows)
                 if not full.empty:
                     upsert_bars(stock_code, full, source="network")
+                    if (refresh_current and pd.to_datetime(full["date"]).max().normalize()
+                            == pd.Timestamp(as_of)):
+                        self._store_refreshed.add(refresh_key)
                     return full.tail(days).reset_index(drop=True)
             upsert_bars(stock_code, df, source="network")
             stored = (pd.concat([stored, df])
                       .drop_duplicates(subset=["date"], keep="last")
                       .sort_values("date"))
+        if (refresh_current and not stored.empty
+                and stored["date"].max().normalize() == pd.Timestamp(as_of)):
+            self._store_refreshed.add(refresh_key)
         return stored.tail(days).reset_index(drop=True)
 
     def _fetch_network(
         self, stock_code: str, days: int = 120, providers: Optional[List[str]] = None,
-        as_of: Optional[str] = None,
+        as_of: Optional[str] = None, min_rows: Optional[int] = None,
     ) -> pd.DataFrame:
         """Fetch stock data with automatic provider fallback.
 
@@ -201,13 +229,15 @@ class StockDataFetcher:
             days: Number of days to fetch
             providers: Optional list of provider names to use (e.g., ['baostock', 'akshare'])
                      If None, tries all providers in market-specific order.
+            min_rows: Minimum history required before a fresh response is accepted.
 
         Returns:
             DataFrame with columns: date, open, high, low, close, volume
         """
         tried_providers = []
         market = self._get_market(stock_code)
-        best = None  # (last_date, df, provider) — freshest seen, used if none is current
+        best = None  # (last_date, row_count, df, provider) — freshest, then longest
+        min_rows = (min(days, 50) if days >= 50 else 1) if min_rows is None else min_rows
         if as_of is None and market in ("a_share", "hk"):
             as_of = reference_date(stock_code)
 
@@ -260,16 +290,23 @@ class StockDataFetcher:
             finally:
                 executor.shutdown(wait=False)
 
+            df = _through_session(df, as_of)
             if not df.empty:
                 last = pd.to_datetime(df["date"].iloc[-1]).normalize()
-                if best is None or last > best[0]:
-                    best = (last, df, provider.name)
+                if best is None or (last, len(df)) > (best[0], best[1]):
+                    best = (last, len(df), df, provider.name)
                 if as_of is None or last >= pd.Timestamp(as_of):
-                    logger.info(
-                        f"[StockDataFetcher] Success with {provider.name} ({len(df)} rows) "
-                        f"{stock_code} last={last.date()} as_of={as_of}"
+                    if len(df) >= min_rows:
+                        logger.info(
+                            f"[StockDataFetcher] Success with {provider.name} ({len(df)} rows) "
+                            f"{stock_code} last={last.date()} as_of={as_of}"
+                        )
+                        return df
+                    logger.warning(
+                        f"[StockDataFetcher] {provider.name} current but short for "
+                        f"{stock_code} ({len(df)} rows < {min_rows}); trying next source"
                     )
-                    return df
+                    continue
                 logger.warning(
                     f"[StockDataFetcher] {provider.name} stale for {stock_code} "
                     f"(last {last.date()} < {as_of}); trying next source"
@@ -280,16 +317,16 @@ class StockDataFetcher:
                 f"[StockDataFetcher] {provider.name} returned empty data for {stock_code}"
             )
 
+        if best is not None:
+            logger.warning(
+                f"[StockDataFetcher] No adequate current source for {stock_code}; "
+                f"using freshest/longest ({best[3]}, {best[1]} rows, last {best[0].date()})"
+            )
+            return best[2]
         logger.error(
             f"[StockDataFetcher] All providers failed for {stock_code}. "
             f"Tried: {', '.join(tried_providers)}"
         )
-        if best is not None:
-            logger.warning(
-                f"[StockDataFetcher] No current source for {stock_code}; "
-                f"using freshest ({best[2]}, last {best[0].date()})"
-            )
-            return best[1]
         return pd.DataFrame()
 
 
@@ -333,7 +370,7 @@ def reference_date(stock_code: str, now=None) -> str:
 
 def fetch_stock_data(
     stock_code: str, days: int = 120, providers: Optional[List[str]] = None,
-    as_of: Optional[str] = None,
+    as_of: Optional[str] = None, min_rows: Optional[int] = None,
 ) -> pd.DataFrame:
     """Convenience function to fetch stock data.
 
@@ -341,11 +378,14 @@ def fetch_stock_data(
         stock_code: Stock code
         days: Number of days to fetch
         providers: Optional list of provider names to use
+        min_rows: Minimum history required before a fresh response is accepted
 
     Returns:
         DataFrame with stock data or empty DataFrame on failure
     """
-    return get_data_fetcher().fetch(stock_code, days=days, providers=providers, as_of=as_of)
+    return get_data_fetcher().fetch(
+        stock_code, days=days, providers=providers, as_of=as_of, min_rows=min_rows
+    )
 
 
 # A-share index code mapping
@@ -376,4 +416,5 @@ def fetch_index_data(index_code: str, days: int = 120) -> pd.DataFrame:
         DataFrame with index data or empty DataFrame on failure
     """
     ak = AKShareProvider()
-    return ak.fetch_index(index_code, days=days)
+    df = ak.fetch_index(index_code, days=days)
+    return _through_session(df, reference_date("000001.SH"))

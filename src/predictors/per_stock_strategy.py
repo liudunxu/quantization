@@ -23,14 +23,17 @@ def _rules(s, o, h, low, v):
     tr = pd.concat([h - low, (h - s.shift()).abs(), (low - s.shift()).abs()], axis=1).max(axis=1)
     atr = tr.rolling(14).mean() / s * 100
     return {
-        "ma20": np.where(s > ma20, 1, -1),
-        "ma50": np.where(s > ma50, 1, -1),
-        "mom20": np.where(s / s.shift(20) - 1 > 0, 1, -1),
-        "rsi_rev": np.where((rsi > 30) & (rsi.shift() <= 30), 1,
-                            np.where((rsi < 70) & (rsi.shift() >= 70), -1, 0)),
-        "macd": np.where(hist > 0, 1, -1),
-        "bb": np.where(s < ma - 2 * sd, 1, np.where(s > ma + 2 * sd, -1, 0)),
-        "atr_hi": np.where(atr > 5, -1, 0),
+        "ma20": np.where(ma20.isna(), np.nan, np.where(s > ma20, 1, -1)),
+        "ma50": np.where(ma50.isna(), np.nan, np.where(s > ma50, 1, -1)),
+        "mom20": np.where(s.shift(20).isna(), np.nan,
+                          np.where(s / s.shift(20) - 1 > 0, 1, -1)),
+        "rsi_rev": np.where(rsi.isna() | rsi.shift().isna(), np.nan,
+                            np.where((rsi > 30) & (rsi.shift() <= 30), 1,
+                                     np.where((rsi < 70) & (rsi.shift() >= 70), -1, 0))),
+        "macd": np.where(hist.isna(), np.nan, np.where(hist > 0, 1, -1)),
+        "bb": np.where(ma.isna() | sd.isna(), np.nan,
+                       np.where(s < ma - 2 * sd, 1, np.where(s > ma + 2 * sd, -1, 0))),
+        "atr_hi": np.where(atr.isna(), np.nan, np.where(atr > 5, -1, 0)),
     }
 
 
@@ -55,7 +58,7 @@ def select_rule(df, min_samples=MIN_SAMPLES):
     best, best_acc = None, -1.0
     for name, sig0 in rules.items():
         sig = pd.Series(sig0, index=s.index).reindex(ytr.index)
-        mtr = (sig != 0) & ytr.notna()
+        mtr = sig.notna() & (sig != 0) & ytr.notna()
         if mtr.sum() < min_samples:
             continue
         acc = float((sig[mtr] == np.sign(ytr[mtr])).mean())
@@ -64,4 +67,5 @@ def select_rule(df, min_samples=MIN_SAMPLES):
     if best is None:
         return None, None, None
     sig = pd.Series(rules[best], index=s.index)
-    return best, int(sig.iloc[-1]), best_acc
+    latest = sig.iloc[-1]
+    return best, (int(latest) if pd.notna(latest) else 0), best_acc

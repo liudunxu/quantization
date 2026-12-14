@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Equity-ETF volume-spike signal: a tradable, measured >55% market tilt.
+"""Equity-ETF volume-spike research signal.
 
-On days when a major equity ETF's volume exceeds 2x its 20-day average, the
-next session tends to rise (measured ~61% for the A-share basket, ~+67bp mean;
-per-stock ~54-56%). Unlike the HK open gap, this IS tradable: the spike is known
-at today's close and A-share T+1 allows an overnight hold.
+Historical close-to-close measurements found stronger next-session returns after
+large volume. Those figures are not next-open executable performance: entry
+fills, A-share T+1, and actual exposure-change costs require separate scoring.
 
-Shown as an informational card; it does NOT override the validated exposure rule.
+Shown as an informational card. market_regime.py has a separate overlay that
+requires its ETF and watchlist-basket bar dates to match.
 Tolerates partial data-source failure (baostock/akshare rate limits).
 
 Usage:
@@ -31,8 +31,8 @@ from src.data_providers import fetch_stock_data  # noqa: E402
 ETFS = {"510300.SH": "沪深300ETF", "510500.SH": "中证500ETF", "159915.SZ": "创业板ETF"}
 THRESHOLD = 2.0
 COST = 0.002  # round-trip-ish per position switch, for the strategy figure
-CAVEAT = ("市场层面的择时倾斜，不是选股信号；放量日只占约 9% 的交易日，样本约百天，"
-          "区间外可能衰减。策略数字已扣 0.2%/次 换仓成本。不构成投资建议。")
+CAVEAT = ("市场层面的历史收盘到收盘研究，不是选股信号或可成交业绩；放量日样本有限，"
+          "区间外可能衰减。策略数字仅扣 0.2%/次 假设换仓成本，未校正开盘成交与 T+1。")
 
 
 def spike_stats(close, volume, threshold=THRESHOLD, cost=COST):
@@ -73,7 +73,7 @@ def main():
     rows = []
     for code, name in ETFS.items():
         try:
-            df = fetch_stock_data(code, days=args.days)
+            df = fetch_stock_data(code, days=args.days, min_rows=300)
             if df is None or len(df) < 300:
                 print(f"  skip {code}: insufficient rows", file=sys.stderr)
                 continue

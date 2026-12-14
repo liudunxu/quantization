@@ -4,9 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>股票预测系统</title>
-<meta name="description" content="开盘前预测涨跌方向 · 单股预测与批量扫描 · A股/港股/美股 · 仅供研究，方向命中率约 52%（≈随机）">
+<meta name="description" content="收盘到收盘方向研究 · 单股预测与批量扫描 · A股/港股/美股 · 未证明扣费后正收益">
 <meta property="og:title" content="股票预测系统">
-<meta property="og:description" content="开盘前预测涨跌方向 · 单股预测与批量扫描 · 仅供研究，方向命中率约 52%（≈随机）">
+<meta property="og:description" content="收盘到收盘方向研究 · 单股预测与批量扫描 · 未证明扣费后正收益">
 <meta property="og:image" content="https://stock.zkwatcher.top/share.png">
 <meta name="theme-color" content="#0f1419">
 <meta name="color-scheme" content="dark">
@@ -125,7 +125,7 @@
 <div class="container">
   <header>
     <h1>📈 股票预测系统</h1>
-    <span class="sub">趋势信号（价格 vs MA50）+ 逐股规则 · A股 / 港股 / 美股 · 开盘前基于最新收盘预测目标日涨跌方向（可于该日开盘执行）· 方向命中率约 52%（≈随机），仅供研究参考，不构成投资建议</span>
+    <span class="sub">趋势信号（价格 vs MA50）+ 逐股规则 · A股 / 港股 / 美股 · 基于最新收盘研究目标日收盘到收盘方向；次日开盘入场无法获得已发生的跳空，A股新买入受 T+1 限制 · 未证明扣费后正收益，不构成投资建议</span>
   </header>
 
   <div id="regime-banner"></div>
@@ -173,7 +173,7 @@
     </div>
     <div class="card hidden" id="batch-result-card">
       <div style="color:var(--muted);font-size:12px;margin-bottom:10px;line-height:1.6">
-        方向 = 基于各股最新收盘、预测「预测日」列的涨跌；开盘前生成，可于该日开盘执行。「趋势强度」是价格偏离自身 MA50 的幅度，<b>不是上涨概率</b>（方向信号实测命中率约 52%，≈随机）。点击表头排序，点击行看明细。
+        方向 = 基于各股最新收盘、研究「预测日」列的收盘到收盘涨跌；这不是次日开盘可获得的收益，A股新买入还受 T+1 限制。「趋势强度」是价格偏离自身 MA50 的幅度，<b>不是上涨概率</b>；单股方向未证明扣费后具有正收益。点击表头排序，点击行看明细。
       </div>
       <table id="batch-table">
         <thead>
@@ -333,13 +333,13 @@ function renderResult(r) {
       </div>
       <div style="margin-top:8px;color:var(--muted);font-size:12px;line-height:1.6">
         基于 <b style="color:var(--text)">${r.prediction_date || "-"}</b> 收盘数据，预测
-        <b style="color:var(--text)">${r.target_date || "-"}</b>（${r.horizon_days || 1} 个交易日）的涨跌方向；开盘前生成，可于该日开盘执行。
+        <b style="color:var(--text)">${r.target_date || "-"}</b>（${r.horizon_days || 1} 个交易日）的收盘到收盘方向；这是研究口径，不是次日开盘可获得的收益。
       </div>
       <div style="margin-top:10px">
         <span style="color:var(--muted);font-size:13px">趋势强度（非概率）</span>
         <span style="font-size:20px;font-weight:700;margin-left:8px">${fmtPct(r.confidence)}</span>
         <div class="conf-bar"><div class="conf-fill" style="width:${(r.confidence||0)*100}%"></div></div>
-        <div class="why" style="margin:8px 0 0">实测：趋势信号 1 日命中率约 52%；ML 模型已从方向路径移除（实测约 50%，≈抛硬币）；「趋势强度」是价格偏离自身 MA50 的幅度，<b>不是上涨概率</b>，信号一致或高置信筛选也未能稳定提高命中率。命中率未扣交易成本。</div>
+        <div class="why" style="margin:8px 0 0">单股方向尚未证明扣费后具有正收益；ML 模型已从方向路径移除（历史实测约 50%，≈抛硬币）；「趋势强度」是价格偏离自身 MA50 的幅度，<b>不是上涨概率</b>，信号一致或高置信筛选也未能稳定提高命中率。历史命中率不等于可执行收益。</div>
       </div>
       <div class="grid">
         <div class="kv"><div class="k">现价</div><div class="v">${r.current_price != null ? Number(r.current_price).toFixed(2) : "-"}</div></div>

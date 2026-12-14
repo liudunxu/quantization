@@ -48,23 +48,27 @@ class TechnicalFeatures(BaseFeatureExtractor):
 
         Only fetches missing data since last cache date to reduce API calls.
         """
-        if not self.cache:
-            return fetch_stock_data(stock_code, days=days)
+        cutoff = (self._expected_latest_trading_day(stock_code)
+                  if stock_code.endswith((".SZ", ".SH", ".HK")) else None)
+        cached_raw = self.cache.get(stock_code, "raw_price_data") if self.cache else None
+        if cached_raw is not None and not cached_raw.empty and "date" in cached_raw.columns:
+            cached_raw = cached_raw.copy()
+            cached_raw["date"] = pd.to_datetime(cached_raw["date"])
+            if cutoff is not None:
+                cached_raw = cached_raw.loc[
+                    cached_raw["date"].dt.normalize() <= cutoff
+                ].copy()
+        else:
+            cached_raw = None
 
-        # Check if we have cached raw data
-        cached_raw = self.cache.get(stock_code, "raw_price_data")
         if cached_raw is None or cached_raw.empty:
-            # No cache, fetch full data
-            data = fetch_stock_data(stock_code, days=days)
+            data = fetch_stock_data(stock_code, days=days + (20 if cutoff is not None else 0))
+            if not data.empty and cutoff is not None:
+                data = data.loc[pd.to_datetime(data["date"]).dt.normalize() <= cutoff].copy()
             if not data.empty and self.cache:
                 self.cache.set(stock_code, "raw_price_data", data)
-            return data
+            return data.tail(days).reset_index(drop=True)
 
-        # Get latest date in cache
-        if "date" not in cached_raw.columns:
-            return fetch_stock_data(stock_code, days=days)
-
-        cached_raw["date"] = pd.to_datetime(cached_raw["date"])
         cached_raw = cached_raw.sort_values("date").reset_index(drop=True)
         latest_date = cached_raw["date"].max()
         today = pd.Timestamp.today().normalize()
@@ -104,6 +108,10 @@ class TechnicalFeatures(BaseFeatureExtractor):
             return cached_raw.tail(days).reset_index(drop=True)
 
         new_data["date"] = pd.to_datetime(new_data["date"])
+        if cutoff is not None:
+            new_data = new_data.loc[new_data["date"].dt.normalize() <= cutoff].copy()
+        if new_data.empty:
+            return cached_raw.tail(days).reset_index(drop=True)
 
         # Forward-adjusted (qfq) prices are re-based after every dividend:
         # the cached segment and the fresh segment can sit on different
@@ -131,12 +139,16 @@ class TechnicalFeatures(BaseFeatureExtractor):
                 return cached_raw.tail(days).reset_index(drop=True)
 
             refreshed["date"] = pd.to_datetime(refreshed["date"])
+            if cutoff is not None:
+                refreshed = refreshed.loc[refreshed["date"].dt.normalize() <= cutoff].copy()
             refreshed = refreshed.sort_values("date").reset_index(drop=True)
             self.cache.set(stock_code, "raw_price_data", refreshed)
             return refreshed.tail(days).reset_index(drop=True)
 
         combined = pd.concat([cached_raw, new_data], ignore_index=True)
         combined = combined.drop_duplicates(subset=["date"], keep="last")
+        if cutoff is not None:
+            combined = combined.loc[combined["date"].dt.normalize() <= cutoff].copy()
         combined = combined.sort_values("date").reset_index(drop=True)
 
         self.cache.set(stock_code, "raw_price_data", combined)

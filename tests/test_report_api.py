@@ -34,6 +34,27 @@ class TestReportApi(unittest.TestCase):
             self.assertIn("generated", data)
             self.assertIn("target", data)
 
+    def test_target_comes_from_prediction_not_bday(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "signals.json").write_text(json.dumps([{
+                "stock_code": "0700.HK", "direction": "UP",
+                "prediction_date": "2026-12-31", "target_date": "2027-01-04",
+            }]), encoding="utf-8")
+            out = d / "site"
+            with mock.patch.object(sys, "argv", ["build_report.py", str(d / "signals.json"), str(out)]):
+                build_report.main()
+            data = json.loads((out / "api.json").read_text(encoding="utf-8"))
+            self.assertEqual(data["target"], "2027-01-04")
+
+    def test_report_does_not_publish_unvalidated_trade_picks(self):
+        rows = [{"stock_code": "0700.HK", "stock_name": "腾讯", "direction": "UP",
+                 "trend_ma50": "up", "trend_gap": 0.2, "momentum_20d": 0.1}]
+        regime = {"markets": {"港股": {"suggested_exposure": 1.0}}}
+        html = build_report.build(rows, "2026-12-11 19:00", "2026-12-14", regime=regime)
+        self.assertNotIn("今日操作参考", html)
+        self.assertNotIn("可于该日开盘执行", html)
+
 
 class TestStaleAnchor(unittest.TestCase):
     def test_lagging_rows_marked_against_freshest(self):

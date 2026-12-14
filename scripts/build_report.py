@@ -23,9 +23,9 @@ TEMPLATE = """<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>每日股票信号 - {date}</title>
-<meta name="description" content="开盘前预测涨跌方向 · 趋势 + 量化 · A股/港股/美股 · 实测命中率与每日复盘 · 仅供研究，方向命中率约 52%（≈随机）">
+<meta name="description" content="收盘到收盘方向研究 · 趋势 + 量化 · A股/港股/美股 · 实时与回放统计分列 · 未证明扣费后正收益">
 <meta property="og:title" content="每日股票信号">
-<meta property="og:description" content="开盘前预测涨跌方向 · 趋势 + 量化 · 实测命中率与每日复盘 · 仅供研究，方向命中率约 52%（≈随机）">
+<meta property="og:description" content="收盘到收盘方向研究 · 趋势 + 量化 · 实时与回放统计分列 · 未证明扣费后正收益">
 <meta property="og:image" content="https://stock.zkwatcher.top/share.png">
 <meta name="theme-color" content="#0f1419">
 <meta name="color-scheme" content="dark">
@@ -72,10 +72,6 @@ TEMPLATE = """<!DOCTYPE html>
   .grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; }}
   .kv {{ background:var(--bg); border-radius:8px; padding:10px 12px; }}
   .kv .k {{ color:var(--muted); font-size:12px; margin-bottom:4px; }}
-  .kv.buy {{ border-left:3px solid var(--up); background:rgba(246,70,93,.08); }}
-  .kv.sell {{ border-left:3px solid var(--down); background:rgba(46,189,133,.08); }}
-  .kv .k.buy {{ color:var(--up); font-weight:700; }}
-  .kv .k.sell {{ color:var(--down); font-weight:700; }}
   .kv .v {{ font-size:16px; font-weight:600; }}
   th:first-child, td:first-child {{ position:sticky; left:0; background:var(--card); }}
   @media (max-width:600px) {{
@@ -92,7 +88,7 @@ TEMPLATE = """<!DOCTYPE html>
 <div class="container">
   <h1>📈 每日股票信号</h1>
   <div class="sub" data-gen="{generated}" data-ref="{reference}">生成时间：{generated}（北京时间）· 数据日期：{reference} · 预测日：{target} ·
-    默认按<b>趋势MA50强度</b>排序 · 开盘前生成，基于最新收盘预测<b>预测日</b>的涨跌方向（可于该日开盘执行）· 方向信号实测命中率仅约 52%（≈随机），仅供研究参考，不构成投资建议</div>
+    默认按<b>趋势MA50强度</b>排序 · 基于最新收盘研究<b>预测日</b>的收盘到收盘方向；开盘跳空无法由事后入场获得，A股新买入还受 T+1 限制 · 当前未证明扣费后具有正收益，不构成投资建议</div>
   <nav class="nav">
     <a class="active" href="./">每日信号</a>
     <a href="https://quantization.onrender.com/">交互应用 · 单股预测 / 批量扫描</a>
@@ -200,8 +196,10 @@ def regime_card(payload):
         vol = m.get("vol20")
         vol_str = f" · 波动率 {vol:.0%}" if isinstance(vol, (int, float)) else ""
         n = m.get("contributing", m.get("n", 0))
+        expected = m.get("expected", m.get("n", n))
+        data_date = m.get("data_date", "-")
         cards.append(
-            f"<div class='kv'><div class='k'>{html.escape(str(g))}（{n} 只篮子）</div>"
+            f"<div class='kv'><div class='k'>{html.escape(str(g))}（{n}/{expected} 只 · {data_date}）</div>"
             f"<div class='v' style='color:{'var(--up)' if bull else 'var(--down)'}'>"
             f"{'多头' if bull else '空头'} · 建议仓位 {exp:.0%}{scaled}{spike}</div>"
             f"<div style='font-size:12px;color:var(--muted)'>{gap_str} · "
@@ -210,8 +208,8 @@ def regime_card(payload):
     return (
         "<div class='card' style='margin-bottom:16px'>"
         "<div style='font-size:13px;color:var(--muted);margin-bottom:10px'>"
-        "市场状态 · 建议仓位（等权篮子趋势风控 + 波动率目标 · 本项目实测最稳的优势："
-        "A股 Sharpe 0.80→1.14、回撤 −46%→−12%，2022–2026 回测）</div>"
+        "Watchlist 篮子状态 · 建议仓位（等权趋势风控 + 波动率目标 · 历史收盘到收盘研究："
+        "A股 Sharpe 0.80→1.14、回撤 −46%→−12%，2022–2026；非次日开盘可成交业绩）</div>"
         f"<div class='grid'>{''.join(cards)}</div></div>"
     )
 
@@ -224,7 +222,8 @@ def ledger_note(signal_stats):
         return ""
     return ("<div class='legend'>命中率样本构成：当日实发观点 "
             f"{live} 条、历史回放重算 {replay} 条"
-            "（回放是用当前数据重算当时的规则输出，不等于当日真实发出的观点）。</div>")
+            "（回放是用当前数据重算当时的规则输出，不等于当日真实发出的观点）。"
+            "页面的命中率与重要程度只采用实时记录；旧格式文件没有分列统计时不展示混合命中率。</div>")
 
 
 def read_signals(src):
@@ -256,13 +255,18 @@ def load_rows(src):
     return read_signals(src)[0]
 
 
+def _measured_indicators(signal_stats):
+    """Only explicit live calls drive displayed measurements, never replay pools."""
+    return (signal_stats or {}).get("live_indicators") or {}
+
+
 def importance_tier(signal_stats, key, fallback):
     """Measured 1-day hit rate decides the tier once there are >=30 samples.
 
     >=55% high, 50-55% mid, <50% low. Below the sample gate, fall back to the
     heuristic in indicator_guide (and the caller marks it as such).
     """
-    h1 = (((signal_stats or {}).get("indicators") or {}).get(key or "") or {}).get("h1") or {}
+    h1 = (_measured_indicators(signal_stats).get(key or "") or {}).get("h1") or {}
     rate = h1.get("hit_rate")
     if rate is None:
         return fallback, False
@@ -271,7 +275,7 @@ def importance_tier(signal_stats, key, fallback):
 
 def hit_rate_str(signal_stats, key):
     """Measured 1-day hit rate for an indicator; counts only below the sample gate."""
-    entry = ((signal_stats or {}).get("indicators") or {}).get(key or "")
+    entry = _measured_indicators(signal_stats).get(key or "")
     h1 = (entry or {}).get("h1") or {}
     n = h1.get("n", 0)
     if not n:
@@ -279,7 +283,7 @@ def hit_rate_str(signal_stats, key):
     rate = h1.get("hit_rate")
     if rate is None:
         return f"<div class='why'>实测样本 {n}（不足 30，暂不给命中率）</div>"
-    return f"<div class='why'>实测 1 日命中率 {rate:.0%}（n={n}）</div>"
+    return f"<div class='why'>实时记录 1 日命中率 {rate:.0%}（n={n}）</div>"
 
 
 def calendar_card(payload):
@@ -311,7 +315,7 @@ def calendar_card(payload):
     return (
         "<div class='card' style='margin-bottom:16px'>"
         f"<div style='font-size:13px;color:var(--muted);margin-bottom:6px'>"
-        f"日历 / 关键日期信号 · 今日（{t.get('date', '-')}）：{today_str}</div>"
+        f"日历 / 关键日期研究 · 信号生成日：{t.get('date', '-')}（不是预测日）· 窗口：{today_str}</div>"
         f"<div style='font-size:12px;color:var(--muted);margin-bottom:8px'>{html.escape(payload.get('caveat', ''))}</div>"
         "<table><thead><tr><th>窗口</th><th>次日上涨概率</th><th>次日均值</th><th>样本</th></tr></thead>"
         f"<tbody>{rows}</tbody></table></div>"
@@ -334,7 +338,7 @@ def etf_volume_card(payload):
         "<div class='card' style='margin-bottom:16px'>"
         f"<div style='font-size:13px;color:var(--muted);margin-bottom:6px'>"
         f"权益 ETF 放量信号（量比 &gt;{payload['threshold']:.0f}）· 放量日次日上涨概率与均值 · "
-        f"策略为「放量日持仓/平日空仓」，已扣 {payload['cost']:.1%}/次 成本</div>"
+        f"历史收盘到收盘研究，非次日开盘可成交业绩；原策略为「放量日持仓/平日空仓」，仅扣 {payload['cost']:.1%}/次 假设成本</div>"
         f"<div style='font-size:12px;color:var(--muted);margin-bottom:8px'>{html.escape(payload['caveat'])}</div>"
         "<table><thead><tr><th>代码</th><th>名称</th><th>今日量比</th><th>今日信号</th>"
         "<th>放量日次日P(涨)</th><th>次日均值</th><th>策略年化/Sharpe</th></tr></thead>"
@@ -374,7 +378,6 @@ def review_card(payload):
     all_rows = r.get("rows") or []
     n = r.get("n", len(all_rows))
     if len(all_rows) > 8:
-        # rows arrive sorted ascending by actual move: worst first, best last
         shown = all_rows[:4] + list(reversed(all_rows[-4:]))
         note = "展示实际涨跌最差 4 只与最好 4 只"
     else:
@@ -390,92 +393,36 @@ def review_card(payload):
     )
     rate = r.get("hit_rate")
     rate_str = f"（{rate:.0%}）" if (rate is not None and n >= 10) else "（样本不足 10，不给命中率）"
+    coverage = f"评分覆盖 {r.get('scored', n)}/{r.get('emitted', n)}"
+    if r.get("missing"):
+        coverage += f"，{r['missing']} 条因缺数据未评分"
+    groups = " · ".join(
+        f"{side} {g['hits']}/{g['n']}，次日均值 {g['mean_actual']:+.2%}"
+        for side in ("UP", "DOWN")
+        for g in [(r.get("by_direction") or {}).get(side)] if g and g.get("n")
+    )
+    e = r.get("execution") or {}
+    if e.get("n"):
+        execution = (
+            f"累计实时 UP 的可执行模拟 {e['n']} 笔：平均毛收益 {e['mean_gross_return']:+.2%}，"
+            f"扣 {e.get('cost_bps', 20)}bp 后平均净收益 {e['mean_net_return']:+.2%}。"
+        )
+    else:
+        execution = "累计实时 UP 暂无可执行模拟结果。"
+    execution += (
+        "口径：A股次日开盘买入、再下一交易日开盘卖出；港/美次日开盘买入、当日收盘卖出。"
+        "DOWN 仅表示回避/减仓，不按做空获利计算。历史均值不代表未来，少于 30 笔不构成交易依据。"
+    )
     return (
         "<div class='card' style='margin-bottom:16px'>"
         f"<div style='font-size:13px;color:var(--muted);margin-bottom:8px'>"
-        f"最近一次复盘 · {r['date']} 的趋势方向 vs 当日实际涨跌："
-        f"{r['hits']}/{n} 命中{rate_str} · 仅方向判断，不含成本</div>"
-        "<table><thead><tr><th>代码</th><th>名称</th><th>预测</th><th>实际</th><th>命中</th></tr></thead>"
+        f"最近一次方向研究复盘 · {r['date']} · 收盘到收盘、未扣成本："
+        f"{r['hits']}/{n} 命中{rate_str} · {coverage}</div>"
+        f"<div style='font-size:12px;color:var(--muted);margin-bottom:6px'>{groups}</div>"
+        f"<div style='font-size:12px;color:var(--muted);margin-bottom:8px'>{execution}</div>"
+        "<table><thead><tr><th>代码</th><th>名称</th><th>预测</th><th>次日实际</th><th>方向命中</th></tr></thead>"
         f"<tbody>{rows}</tbody></table>"
         f"<div style='font-size:12px;color:var(--muted);margin-top:6px'>{note}</div></div>"
-    )
-
-
-def high_prob_day_note(etf_volume, calendar):
-    """Windows that are active today, each with its own measured p_up and n.
-
-    The old version claimed every listed window was ">55%"; several measure
-    below that, so each window now reports its own number (or says the sample
-    is too small to publish one).
-    """
-    tags = []
-    for r in (etf_volume or {}).get("rows", []):
-        if r.get("triggered_today"):
-            tags.append(f"{r['name']} 放量日（次日上涨 {r['p_up']:.0%}，n={r.get('days', '?')}）")
-    stats = (calendar or {}).get("stats") or {}
-    t = (calendar or {}).get("today") or {}
-    for flag, key, label in (("month_end", "month_end", "月末最后交易日"),
-                             ("month_start", "month_start", "月初"),
-                             ("pre_holiday", "pre_holiday", "节前窗口"),
-                             ("post_holiday", "post_holiday", "节后窗口")):
-        if not t.get(flag):
-            continue
-        s = stats.get(key)
-        if s:
-            tags.append(f"{label}（次日上涨 {s['p_up']:.0%}，n={s['n']}）")
-        else:
-            tags.append(f"{label}（样本不足 30，未给概率）")
-    if not tags:
-        return ""
-    return ("<div class='legend'>今日处于以下实测窗口：" + "、".join(tags) +
-            "。其余日子方向信号实测仅约 52%（≈随机），宜降低操作频率；"
-            "窗口效应会随时间衰减，小样本窗口波动很大。</div>")
-
-
-def top_picks_card(rows):
-    """1-2 看涨 and 1-2 看跌 for today, ranked by trend gap + 20d momentum.
-
-    The old ranking added each stock's in-sample "rule hit rate" (best of 7
-    rules on the selection window — a winner's-curse number that never even
-    reached this page). Ranking is now purely trend strength; these are
-    suggestions at the measured ~52% baseline, not guarantees.
-    """
-    ups = [r for r in rows if (r.get("direction") or "").upper() == "UP"
-           and r.get("trend_ma50") == "up"]
-    downs = [r for r in rows if (r.get("direction") or "").upper() == "DOWN"
-             and r.get("trend_ma50") == "down"]
-
-    def score_up(r):
-        return (r.get("trend_gap") or 0) + (r.get("momentum_20d") or 0)
-
-    def score_down(r):
-        return abs(r.get("trend_gap") or 0) + abs(r.get("momentum_20d") or 0)
-
-    ups.sort(key=score_up, reverse=True)
-    downs.sort(key=score_down, reverse=True)
-
-    def fmt(r, side):
-        label = "看涨" if side == "buy" else "看跌"
-        det = (r.get("bullish_details") if side == "buy" else r.get("bearish_details")) or []
-        why = "；".join(f["text"] for f in det[:2]) or "无"
-        gap = r.get("trend_gap")
-        mom = r.get("momentum_20d")
-        gap_str = f"MA50 {gap:+.1%}" if gap is not None else "-"
-        mom_str = f"20日动量 {mom:+.1%}" if mom is not None else "-"
-        return (f"<div class='kv {side}'><div class='k {side}'>{label} · {r['stock_code']} "
-                f"{html.escape(r.get('stock_name', ''))}</div>"
-                f"<div class='v'>{gap_str} · {mom_str}</div>"
-                f"<div class='why'>原因：{html.escape(why)}</div></div>")
-
-    cards = [fmt(r, "buy") for r in ups[:2]] + [fmt(r, "sell") for r in downs[:2]]
-    if not cards:
-        return ""
-    return (
-        "<div class='card' style='margin-bottom:16px'>"
-        "<div style='font-size:13px;color:var(--muted);margin-bottom:8px'>"
-        "今日操作参考（按趋势强度 + 20 日动量排序 · 方向信号实测命中率仅约 52%，"
-        "仅供研究，非投资建议）</div>"
-        "<div class='grid'>" + "".join(cards) + "</div></div>"
     )
 
 
@@ -512,8 +459,8 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
         body = []
         for r in rows:
             d = (r.get("direction") or "NEUTRAL").upper()
-            det = (r.get("bullish_details") if d == "UP"
-                   else r.get("bearish_details")) or []
+            det = ((r.get("bullish_details") if d == "UP"
+                    else r.get("bearish_details") if d == "DOWN" else [])) or []
             if det:
                 parts = []
                 for f in det[:2]:
@@ -528,8 +475,9 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                     )
                 factors = "".join(parts)
             else:
-                factors = "；".join((r.get("bullish_factors") or [])[:2]) if d == "UP" \
-                    else "；".join((r.get("bearish_factors") or [])[:2])
+                factors = ("；".join((r.get("bullish_factors") or [])[:2]) if d == "UP"
+                           else "；".join((r.get("bearish_factors") or [])[:2]) if d == "DOWN"
+                           else "")
             code, name = r.get("stock_code", ""), r.get("stock_name", "")
             rule = r.get("strategy_rule")
             rule_tag = (f"<div style='font-size:11px;color:var(--muted);font-weight:400'>"
@@ -564,15 +512,15 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             "<span class='imp imp3'>高</span>1 日命中率 ≥55%　"
             "<span class='imp imp2'>中</span>50–55%　"
             "<span class='imp imp1'>低</span>&lt;50%　"
-            "（样本 ≥30 时按实测分档；不足则标「启发式」，按 趋势/确认/震荡 分类；"
+            "（样本 ≥30 时按实时记录分档；不足则标「启发式」，按 趋势/确认/震荡 分类；"
             "n=30 时 1 个样本即可翻转分档，仅供参考）</div>"
             "<div class='legend'>个股方向：A股取该股历史命中最高的规则（MA20/MA50/20日动量/RSI/MACD/布林/ATR 之一，"
-            "显示在方向下方），港股/美股用<b>价格 vs MA50</b>；实测 1 日命中率约 52%，仅略高于随机。"
+            "显示在方向下方），港股/美股用<b>价格 vs MA50</b>；当前未证明扣费后具有正收益，实时统计以复盘和 signal_stats 为准。"
             "<b>ML 模型已从方向路径移除</b>（实测约 50%，≈抛硬币），信号一致或高置信筛选也未能稳定提高命中率。"
             "请勿把任何「置信度/趋势强度」当作上涨概率。</div>"
             f"{ledger_note(signal_stats)}"
-            "<div class='legend'>「实测 1 日命中率」= 该指标历史信号方向与次日涨跌一致的比例，"
-            "来自持久化信号台账（样本 ≥30 才显示命中率）。"
+            "<div class='legend'>「实时记录 1 日命中率」= 该指标实际发出的历史信号方向与次日收盘到收盘涨跌一致的比例，"
+            "来自持久化信号台账（样本 ≥30 才显示命中率；不含交易成本，也不是可执行收益）。"
             "标「滞后」的行数据未更新到最新收盘，其预测日早于基准，不作为当日参考。</div>"
             "<table><thead><tr>"
             "<th data-i='0'>代码</th><th data-i='1'>名称</th><th data-i='2'>方向</th>"
@@ -584,8 +532,7 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                            target=target or "-", table=table,
                            reference=reference or "-",
                            regime=regime_card(regime),
-                           commentary=top_picks_card(rows) + commentary_card(commentary)
-                           + high_prob_day_note(etf_volume, calendar),
+                           commentary=commentary_card(commentary),
                            review=review_card(review),
                            hk_gap=hk_gap_card(hk_gap),
                            etf_volume=etf_volume_card(etf_volume),
@@ -605,9 +552,9 @@ def main():
     # Data-driven anchor: the freshest bar any source returned. Clock-independent
     # (CI runner clocks can skew); pre-open runs all agree on yesterday's close.
     reference = max((r.get("prediction_date", "") for r in rows), default="")
-    import pandas as pd
-    target = ((pd.Timestamp(reference) + pd.tseries.offsets.BDay(1)).strftime("%Y-%m-%d")
-              if reference else "")
+    targets = sorted({r["target_date"] for r in rows if r.get("target_date")})
+    target = (targets[0] if len(targets) == 1 else
+              f"{targets[0]} 至 {targets[-1]}" if targets else "")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     regime = None

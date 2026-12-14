@@ -28,14 +28,11 @@ class BaseFeatureExtractor(ABC):
 
     @staticmethod
     def _expected_latest_trading_day(stock_code: str) -> pd.Timestamp:
-        """Most recent weekday the data should reach (holiday-agnostic).
-
-        US markets close after CN/HK, so for US codes yesterday's bar is the
-        freshest achievable. On holidays this triggers one harmless refresh.
-        """
-        d = pd.Timestamp.today().normalize()
-        if not stock_code.endswith((".SZ", ".SH", ".HK")):
-            d -= pd.Timedelta(days=1)
+        """Latest completed bar; CN/HK are close-aware, US uses prior weekday."""
+        if stock_code.endswith((".SZ", ".SH", ".HK")):
+            from ..data_providers.fetch_stock_data import reference_date
+            return pd.Timestamp(reference_date(stock_code))
+        d = pd.Timestamp.today().normalize() - pd.Timedelta(days=1)
         while d.weekday() >= 5:
             d -= pd.Timedelta(days=1)
         return d
@@ -49,12 +46,20 @@ class BaseFeatureExtractor(ABC):
         row count alone is not freshness (a 365-row cache can end days ago).
         """
         days = kwargs.get("days")
+        purge_cached = False
 
         if self.cache and not force_refresh:
             cached = self.cache.get(stock_code, self.feature_type)
             if cached is not None and not cached.empty and "date" in cached.columns:
                 latest = pd.to_datetime(cached["date"]).max()
-                fresh = latest >= self._expected_latest_trading_day(stock_code)
+                expected = self._expected_latest_trading_day(stock_code)
+                price_bars = (self.feature_type in ("technical", "market")
+                              and stock_code.endswith((".SZ", ".SH", ".HK")))
+                fresh = latest == expected if price_bars else latest >= expected
+                if price_bars and latest > expected:
+                    # An earlier version persisted live intraday daily bars.
+                    # Purge only after a replacement was extracted successfully.
+                    purge_cached = True
                 if fresh and ((days and len(cached) >= days) or not days):
                     return (
                         cached.sort_values("date").tail(days).reset_index(drop=True)
@@ -70,9 +75,16 @@ class BaseFeatureExtractor(ABC):
 
         # Merge with existing cache (incremental update)
         if self.cache is not None:
+            if purge_cached:
+                self.cache.delete_by_type(stock_code, self.feature_type)
             df = self.cache.merge_and_update(
                 stock_code, self.feature_type, df, kwargs.get("params")
             )
+
+        if (self.feature_type in ("technical", "market")
+                and stock_code.endswith((".SZ", ".SH", ".HK")) and "date" in df.columns):
+            cutoff = self._expected_latest_trading_day(stock_code)
+            df = df.loc[pd.to_datetime(df["date"]).dt.normalize() <= cutoff].copy()
 
         # Filter by days if specified
         if days and "date" in df.columns:

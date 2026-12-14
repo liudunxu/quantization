@@ -14,8 +14,9 @@ Commands:
     stats    --out signal_stats.json         evaluate completed windows, aggregate
     migrate  --source live                    re-seed Supabase from a local JSONL
 
-A rule's output on a past date IS the opinion it would have emitted that day, so
-backfill-by-replay is equivalent to having recorded it live.
+A rule's replayed output is deterministic research, not proof of what was
+actually emitted that day. Live and replay evidence are aggregated separately.
+The legacy pooled indicators remain in the JSON for backward compatibility.
 
 Scoring follows the borrowed contract: the direction must match and the forward
 return must be non-zero (a zero return is a miss). A bucket publishes a rate only
@@ -135,7 +136,7 @@ def opinions_from_signals(rows):
         if pub in ("UP", "DOWN"):
             out.append({"date": date, "code": code, "indicator": "_trend",
                         "direction": 1 if pub == "UP" else -1, "source": "live"})
-        elif r.get("trend_ma50") in ("up", "down"):
+        elif not pub and r.get("trend_ma50") in ("up", "down"):
             out.append({"date": date, "code": code, "indicator": "_trend",
                         "direction": 1 if r["trend_ma50"] == "up" else -1,
                         "source": "live"})
@@ -167,7 +168,7 @@ def evaluate(opinions, closes, horizons=HORIZONS):
         s = closes.get(o["code"])
         if s is None:
             continue
-        idx = s.index.get_indexer([pd.Timestamp(o["date"])], method="pad")[0]
+        idx = s.index.get_indexer([pd.Timestamp(o["date"])])[0]
         if idx < 0:
             continue
         for h in horizons:
@@ -286,6 +287,8 @@ def cmd_stats(args):
         except Exception as e:
             print(f"  skip {c}: {str(e)[:60]}", file=sys.stderr)
     stats = aggregate(evaluate(opinions, closes))
+    live_opinions = [o for o in opinions if (o.get("source") or "unknown") == "live"]
+    live_stats = aggregate(evaluate(live_opinions, closes))
     cst = timezone(timedelta(hours=8))
     # Replayed opinions are recomputed from today's data, not what was emitted
     # live that day — publish the split so the page can say so.
@@ -297,6 +300,7 @@ def cmd_stats(args):
         "generated": datetime.now(cst).strftime("%Y-%m-%d %H:%M"),
         "min_samples": MIN_SAMPLES, "horizons": list(HORIZONS),
         "opinions": len(opinions), "sources": sources, "indicators": stats,
+        "live_indicators": live_stats,
     }, ensure_ascii=False), encoding="utf-8")
     print(f"stats written: {args.out} ({len(stats)} indicators, {len(opinions)} opinions)")
 

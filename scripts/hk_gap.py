@@ -25,6 +25,7 @@ import pandas as pd  # noqa: E402
 import yfinance as yf  # noqa: E402
 
 from src.data_providers import fetch_stock_data  # noqa: E402
+from src.data_providers.fetch_stock_data import reference_date  # noqa: E402
 from src.utils.stock_info import STOCK_NAMES  # noqa: E402
 
 # HK stocks with a liquid US ADR; the ADR's overnight move leads the HK open.
@@ -48,7 +49,7 @@ def _us_returns(ticker):
 
 
 def gap_stats(hk_close, hk_open, adr_ret):
-    """Historical hit rate of sign(overnight ADR) vs sign(next open gap)."""
+    """Historical hit rate, plus the current overnight forecast when fresh."""
     gap = hk_open / hk_close.shift(1) - 1
     prev = pd.Series([float(adr_ret.loc[adr_ret.index[adr_ret.index < t][-1]])
                       if len(adr_ret.index[adr_ret.index < t]) else np.nan
@@ -58,7 +59,13 @@ def gap_stats(hk_close, hk_open, adr_ret):
     if len(g) < 60:
         return None
     hit = int((np.sign(g) == np.sign(p)).sum())
-    latest = float(prev.dropna().iloc[-1]) if prev.notna().any() else None
+    completed = adr_ret.dropna()
+    hk_is_current = hk_close.index[-1] == pd.Timestamp(reference_date("0700.HK"))
+    # Both histories can be stale by the same amount. Require the last HK bar
+    # to be the latest completed HK session as well as a same/newer ADR date.
+    latest = (float(completed.iloc[-1])
+              if (hk_is_current and len(completed)
+                  and completed.index[-1] >= hk_close.index[-1]) else None)
     return {"n": len(g), "hits": hit, "hit_rate": round(hit / len(g), 4),
             "adr_ret": latest,
             "direction": (1 if latest > 0 else -1) if latest else 0}
