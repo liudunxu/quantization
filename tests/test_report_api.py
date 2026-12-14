@@ -73,6 +73,13 @@ class TestReportApi(unittest.TestCase):
         html = build_report.regime_card(payload)
         self.assertIn("A股宽基ETF（研究）", html)
         self.assertIn("研究仓位 0%", html)
+    def test_negative_trend_edge_is_warned_on_page(self):
+        rows = [{"stock_code": "X", "direction": "UP", "trend_gap": 0.1}]
+        stats = {"live_indicators": {"_trend": {"h1": {
+            "n": 100, "hit_rate": 0.42, "edge_vs_best_baseline": -0.17,
+        }}}}
+        html = build_report.build(rows, "2026-12-14 16:00", "2026-12-15", signal_stats=stats)
+        self.assertIn("跑输同期最好恒定方向基线", html)
 
 
 class TestStaleAnchor(unittest.TestCase):

@@ -156,8 +156,9 @@ flowchart LR
   实际使用的规则 `strategy_rule`、计算时间 `computed_at` 与预测窗口终点 `target_date`。
 - 技术因素附带 `bullish_details` / `bearish_details`：指标名、重要程度（高/中/低）、一句话
   「为什么看这个指标」，每日页与 `api.json` 同源展示。
-  **重要程度优先由实测决定**：台账样本 ≥30 时按 5 日命中率分档（≥55% 高 / 50–55% 中 / <50% 低），
-  不足则回退到启发式分类（趋势/动量 > 确认/风险 > 震荡，依据 §8）并标注「启发式」。
+  **重要程度优先由实时记录决定**：台账样本 ≥30 时按 1 日命中率分档（≥55% 高 / 50–55% 中 / <50% 低）；
+  若 `edge_vs_best_baseline < 0`，无论命中率多高都强制低重要度。样本不足则回退启发式并标注。
+  主信号跑输最好恒定基线时，页面额外显示红色研究警告。
   定义在 `src/predictors/indicator_guide.py`。
 - **信号台账**（`scripts/signal_ledger.py`，借鉴 daily_stock_analysis 的 Skill Opinion Outcome）：
   每日把实际发出的观点 `(日期, 代码, 指标, 方向)` 写进 Supabase `opinions` 表（不可变、

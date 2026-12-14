@@ -134,6 +134,12 @@ class TestImportanceTier(unittest.TestCase):
         self.assertEqual(importance_tier(stats, "volume", 2), (1, True))
         self.assertEqual(importance_tier(stats, "rsi", 1), (1, False))
         self.assertEqual(importance_tier(None, "ma", 3), (3, False))
+    def test_negative_baseline_edge_forces_low_importance(self):
+        from scripts.build_report import importance_tier
+        stats = {"live_indicators": {"ma": {"h1": {
+            "n": 100, "hit_rate": 0.58, "edge_vs_best_baseline": -0.1,
+        }}}}
+        self.assertEqual(importance_tier(stats, "ma", 3), (1, True))
 
 
 class TestReview(unittest.TestCase):

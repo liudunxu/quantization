@@ -245,6 +245,15 @@ def ledger_note(signal_stats):
             "页面的命中率与重要程度只采用实时记录；旧格式文件没有分列统计时不展示混合命中率。</div>")
 
 
+def trend_baseline_warning(signal_stats):
+    h1 = ((_measured_indicators(signal_stats).get("_trend") or {}).get("h1") or {})
+    edge = h1.get("edge_vs_best_baseline")
+    if edge is None or edge >= 0:
+        return ""
+    return ("<div class='legend' style='color:var(--up)'>当前单股主信号跑输同期最好恒定方向基线 "
+            f"{abs(edge):.1%}，仅作研究，不可作为买卖依据。</div>")
+
+
 def read_signals(src):
     """Parse scan output; returns (rows, ok).
 
@@ -289,6 +298,9 @@ def importance_tier(signal_stats, key, fallback):
     rate = h1.get("hit_rate")
     if rate is None:
         return fallback, False
+    edge = h1.get("edge_vs_best_baseline")
+    if edge is not None and edge < 0:
+        return 1, True
     return (3 if rate >= 0.55 else 2 if rate >= 0.50 else 1), True
 
 
@@ -574,7 +586,7 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             "显示在方向下方），港股/美股用<b>价格 vs MA50</b>；当前未证明扣费后具有正收益，实时统计以复盘和 signal_stats 为准。"
             "<b>ML 模型已从方向路径移除</b>（实测约 50%，≈抛硬币），信号一致或高置信筛选也未能稳定提高命中率。"
             "请勿把任何「置信度/趋势强度」当作上涨概率。</div>"
-            f"{ledger_note(signal_stats)}"
+            f"{ledger_note(signal_stats)}{trend_baseline_warning(signal_stats)}"
             "<div class='legend'>「实时记录 1 日命中率」= 该指标实际发出的历史信号方向与次日收盘到收盘涨跌一致的比例，"
             "来自持久化信号台账（样本 ≥30 才显示命中率；不含交易成本，也不是可执行收益）。"
             "标「滞后」的行数据未更新到最新收盘，其预测日早于基准，不作为当日参考。</div>"
