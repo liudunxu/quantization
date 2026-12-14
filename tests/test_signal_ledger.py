@@ -167,6 +167,7 @@ class TestReview(unittest.TestCase):
         card = review_card({"review": r})
         self.assertIn("可执行模拟 1 笔", card)
         self.assertIn("扣 20bp", card)
+        self.assertIn("a_share 1 笔", card)
 
     def test_down_call_is_not_counted_as_short_profit(self):
         from scripts.review import build_review

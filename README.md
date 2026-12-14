@@ -71,6 +71,8 @@ python scripts/build_report.py signals.json site/ market_regime.json
 
 `.github/workflows/daily-signals.yml` 每个交易日北京时间 06:30 自动：
 扫描 watchlist（4 并发）→ 算市场状态 → 生成静态页 → 发布到 Pages。
+扫描负责一次行情补全/收盘验证，并先刷新 3 只放量覆盖 ETF；后续市场状态、台账与复盘设置 `SUPABASE_ONLY=1`，
+只读已验证的 Supabase bar，避免每个步骤重复访问行情 API。补数步骤仍会联网。
 
 - 手动触发：`gh workflow run daily-signals.yml`
 - 页面顶部：**Watchlist 篮子状态 + 研究建议仓位**（默认覆盖完整 watchlist，展示实际/期望成分数与数据日期；历史收盘到收盘研究，非可成交业绩）

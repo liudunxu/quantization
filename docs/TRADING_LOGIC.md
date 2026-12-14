@@ -43,7 +43,7 @@ flowchart TD
 ### 数据源（`src/data_providers/`）
 | 市场 | 优先级 |
 |------|--------|
-| A股 | baostock → akshare → tushare → openbb → yfinance |
+| A股 | tencent → tushare → baostock → akshare → openbb → yfinance |
 | 港股 | yfinance → openbb → akshare → tushare |
 | 美股 | yfinance → openbb |
 
@@ -65,6 +65,11 @@ flowchart TD
   上午运行不会把当日盘中日 K 当成收盘。已被旧版本污染的缓存会先成功重取，再清除未来日期后合并。
   Supabase 最新 bar 在每个代码/交易日首次变为“已完成”时必须重取验证，防止旧盘中快照到时后
   被误当最终收盘；验证失败则保守回退到前一已完成收盘。
+- **每日任务只联网校验一次行情**：扫描及 3 只放量覆盖 ETF 刷新完成后设置 `SUPABASE_ONLY=1`，
+  市场状态、台账、复盘与日历的行情读取只取 Supabase 已有完成 bar，缺数据就标记缺失，不再逐步骤重复打行情 API；
+  `repair_bars` 显式关闭该开关以执行补数。新闻、ADR 与真实交易日历仍使用各自外部数据。
+- A 股以 Tencent 为首选（Tushare 在 2026-12-14 运行中反复触发限流，随后均由 Tencent 成功降级），
+  Tushare 保留备用；Yahoo 行业信息使用其上海 `.SS` 后缀，东财分红接口不再对港股无效调用。
 - `MarketFeatures` 对原始大盘指数 OHLCV 做进程内 single-flight 共享缓存，键含指数、窗口和
   CN/HK 已完成交易日；并发扫描不再每股重复拉同一指数。美股指数不使用该缓存，避免跨美股收盘失效。
 

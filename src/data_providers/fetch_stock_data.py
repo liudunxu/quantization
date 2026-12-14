@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 # Default provider order by market
 MARKET_PROVIDER_ORDER = {
-    "a_share": ["tushare", "tencent", "baostock", "akshare", "openbb", "yfinance"],
+    "a_share": ["tencent", "tushare", "baostock", "akshare", "openbb", "yfinance"],
     "hk": ["yfinance", "tencent", "openbb", "akshare", "tushare"],
     "us": ["yfinance", "openbb"],
 }
@@ -101,7 +101,7 @@ class StockDataFetcher:
     """Multi-provider stock data fetcher with automatic fallback.
 
     Provider priority by market:
-    - A-shares: baostock → akshare → tushare → openbb → yfinance
+    - A-shares: Tencent → Tushare → Baostock → AKShare → OpenBB → yfinance
     - HK: openbb → yfinance → akshare → tushare
     - US: openbb → yfinance
     """
@@ -151,10 +151,22 @@ class StockDataFetcher:
         """Fetch with a Supabase watermark first; only the missing tail hits APIs.
 
         Falls back to the pure network chain when Supabase is not configured or
-        the stored data cannot satisfy the reference session.
+        the stored data cannot satisfy the reference session. SUPABASE_ONLY=1
+        disables all network fallback and returns whatever completed bars exist.
         """
         if as_of is None and self._get_market(stock_code) in ("a_share", "hk"):
             as_of = reference_date(stock_code)
+        if os.environ.get("SUPABASE_ONLY") == "1":
+            if not (os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_KEY")):
+                logger.error("[StockDataFetcher] SUPABASE_ONLY=1 but credentials are missing")
+                return pd.DataFrame()
+            try:
+                from .supabase_store import get_bars
+                stored = _through_session(get_bars(stock_code), as_of)
+                return stored.tail(days).reset_index(drop=True)
+            except Exception as e:
+                logger.error(f"[StockDataFetcher] Supabase-only read failed for {stock_code}: {e}")
+                return pd.DataFrame()
         if os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_KEY"):
             try:
                 return self._fetch_with_store(stock_code, days, providers, as_of, min_rows)

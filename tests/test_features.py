@@ -257,6 +257,22 @@ class TestMarketFeaturesCache(unittest.TestCase):
         self.assertEqual(fetch.call_count, 1)
         self.assertEqual(str(first["date"].max().date()), "2026-12-11")
         pd.testing.assert_frame_equal(first, second)
+class TestProviderSpecificCalls(unittest.TestCase):
+    def test_industry_uses_yahoo_shanghai_suffix(self):
+        from src.features.industry import IndustryFeatures
+        with mock.patch("src.features.industry.yf.Ticker") as ticker:
+            ticker.return_value.info = {}
+            out = IndustryFeatures().extract("600000.SH")
+        ticker.assert_called_once_with("600000.SS")
+        self.assertTrue(out.empty)
+
+    def test_hk_stock_does_not_call_a_share_dividend_api(self):
+        from src.features.company_events import CompanyEventsFeatures
+        events = CompanyEventsFeatures()
+        with mock.patch.object(events, "_get_akshare") as akshare:
+            out = events._get_dividend_data("0700.HK")
+        akshare.assert_not_called()
+        self.assertTrue(out.empty)
 
 
 class TestFeatureTypes(unittest.TestCase):

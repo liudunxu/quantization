@@ -27,7 +27,8 @@ class IndustryFeatures(BaseFeatureExtractor):
         days = kwargs.get("days", 30)
 
         try:
-            ticker = yf.Ticker(stock_code)
+            ticker_code = stock_code.replace(".SH", ".SS") if stock_code.endswith(".SH") else stock_code
+            ticker = yf.Ticker(ticker_code)
             info = ticker.info
             sector = info.get("sector", None)
             industry = info.get("industry", None)

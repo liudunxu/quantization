@@ -409,9 +409,15 @@ def review_card(payload):
         )
     else:
         execution = "累计实时 UP 暂无可执行模拟结果。"
+    market_returns = " · ".join(
+        f"{market} {g['n']} 笔，净 {g['mean_net_return']:+.2%}"
+        for market, g in (e.get("by_market") or {}).items() if g.get("n")
+    )
+    if market_returns:
+        execution += f"分市场：{market_returns}。"
     execution += (
         "口径：A股次日开盘买入、再下一交易日开盘卖出；港/美次日开盘买入、当日收盘卖出。"
-        "DOWN 仅表示回避/减仓，不按做空获利计算。历史均值不代表未来，少于 30 笔不构成交易依据。"
+        "DOWN 仅表示回避/减仓，不按做空获利计算。历史均值不代表未来，总体或任一分市场少于 30 笔均不构成交易依据。"
     )
     return (
         "<div class='card' style='margin-bottom:16px'>"

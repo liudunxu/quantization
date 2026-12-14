@@ -82,6 +82,11 @@ jobs:
               && mv signals.tmp.json signals.json
           fi
         continue-on-error: true
+      - name: Equity-ETF volume-spike signal
+        run: python scripts/etf_volume.py --out etf_volume.json
+        continue-on-error: true
+      - name: Downstream reads validated Supabase bars only
+        run: echo "SUPABASE_ONLY=1" >> "$GITHUB_ENV"
       - name: Market regime (basket trend -> suggested exposure)
         run: python scripts/market_regime.py --out market_regime.json
         continue-on-error: true
@@ -114,14 +119,13 @@ jobs:
       - name: HK open-gap estimate (ADR overnight signal)
         run: python scripts/hk_gap.py --out hk_gap.json
         continue-on-error: true
-      - name: Equity-ETF volume-spike signal
-        run: python scripts/etf_volume.py --out etf_volume.json
-        continue-on-error: true
       - name: Calendar / key-date signal
         run: python scripts/calendar_signal.py --out calendar.json
         continue-on-error: true
       # Backfill any days that a provider failed on, from the trading calendar
       - name: Repair missing bars (gap backfill)
+        env:
+          SUPABASE_ONLY: ""
         run: python scripts/repair_bars.py --days 400 --max-stocks 60
         continue-on-error: true
       - name: Build static report

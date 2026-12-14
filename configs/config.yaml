@@ -27,7 +27,7 @@ data:
 data_providers:
   # Provider priority by market (read by StockDataFetcher.fetch)
   priority:
-    a_share: ['tushare', 'tencent', 'baostock', 'akshare', 'openbb', 'yfinance']
+    a_share: ['tencent', 'tushare', 'baostock', 'akshare', 'openbb', 'yfinance']
     hk: ['yfinance', 'tencent', 'openbb', 'akshare', 'tushare']
     us: ['yfinance', 'openbb']
 

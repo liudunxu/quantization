@@ -52,6 +52,9 @@ class CompanyEventsFeatures(BaseFeatureExtractor):
             return self._dividend_cache[code]
 
         empty = pd.DataFrame()
+        if not stock_code.endswith((".SH", ".SZ")):
+            self._dividend_cache[code] = empty
+            return empty
         try:
             akshare_lib = self._get_akshare()
             if akshare_lib is None:
