@@ -331,6 +331,7 @@ def etf_volume_card(payload):
         return ""
     rows = "".join(
         f"<tr><td>{r['code']}</td><td>{html.escape(r['name'])}</td>"
+        f"<td>{r.get('data_date', '-')}</td>"
         f"<td>{r['vol_ratio_today']:.2f}</td>"
         f"<td class='{'UP' if r['triggered_today'] else 'NEUTRAL'}'>"
         f"{'放量触发' if r['triggered_today'] else '未触发'}</td>"
@@ -344,7 +345,7 @@ def etf_volume_card(payload):
         f"权益 ETF 放量信号（量比 &gt;{payload['threshold']:.0f}）· 放量日次日上涨概率与均值 · "
         f"历史收盘到收盘研究，非次日开盘可成交业绩；原策略为「放量日持仓/平日空仓」，仅扣 {payload['cost']:.1%}/次 假设成本</div>"
         f"<div style='font-size:12px;color:var(--muted);margin-bottom:8px'>{html.escape(payload['caveat'])}</div>"
-        "<table><thead><tr><th>代码</th><th>名称</th><th>今日量比</th><th>今日信号</th>"
+        "<table><thead><tr><th>代码</th><th>名称</th><th>数据日</th><th>今日量比</th><th>今日信号</th>"
         "<th>放量日次日P(涨)</th><th>次日均值</th><th>策略年化/Sharpe</th></tr></thead>"
         f"<tbody>{rows}</tbody></table></div>"
     )
@@ -406,22 +407,39 @@ def review_card(payload):
         for g in [(r.get("by_direction") or {}).get(side)] if g and g.get("n")
     )
     e = r.get("execution") or {}
-    if e.get("n"):
+    if e.get("n") and e.get("median_net_return") is not None:
+        execution = (
+            f"累计实时 UP 的可执行模拟 {e['n']} 笔：平均毛收益 {e['mean_gross_return']:+.2%}，"
+            f"扣 {e.get('cost_bps', 20)}bp 后平均净收益 {e['mean_net_return']:+.2%}，"
+            f"每笔中位数 {e['median_net_return']:+.2%}；{e['sessions']} 个信号日按日等权平均 "
+            f"{e['mean_session_net_return']:+.2%}，正收益日 {e['positive_sessions']}/{e['sessions']}。"
+        )
+    elif e.get("n"):
         execution = (
             f"累计实时 UP 的可执行模拟 {e['n']} 笔：平均毛收益 {e['mean_gross_return']:+.2%}，"
             f"扣 {e.get('cost_bps', 20)}bp 后平均净收益 {e['mean_net_return']:+.2%}。"
         )
     else:
         execution = "累计实时 UP 暂无可执行模拟结果。"
+    def market_return(market, g):
+        text = f"{market} {g['n']} 笔"
+        if g.get("sessions") is not None:
+            text += f"/{g['sessions']} 日"
+        text += f"，净 {g['mean_net_return']:+.2%}"
+        if g.get("median_net_return") is not None:
+            text += f"，中位 {g['median_net_return']:+.2%}"
+        return text
+
     market_returns = " · ".join(
-        f"{market} {g['n']} 笔，净 {g['mean_net_return']:+.2%}"
+        market_return(market, g)
         for market, g in (e.get("by_market") or {}).items() if g.get("n")
     )
     if market_returns:
         execution += f"分市场：{market_returns}。"
     execution += (
         "口径：A股次日开盘买入、再下一交易日开盘卖出；港/美次日开盘买入、当日收盘卖出。"
-        "DOWN 仅表示回避/减仓，不按做空获利计算。历史均值不代表未来，总体或任一分市场少于 30 笔均不构成交易依据。"
+        "DOWN 仅表示回避/减仓，不按做空获利计算。历史均值不代表未来；总体或任一分市场少于 30 笔、"
+        "或少于 10 个信号日，均不构成交易依据。"
     )
     return (
         "<div class='card' style='margin-bottom:16px'>"

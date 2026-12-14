@@ -17,6 +17,7 @@ import warnings
 from datetime import datetime, timedelta, timezone
 from math import isfinite
 from pathlib import Path
+from statistics import median
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 warnings.filterwarnings("ignore")
@@ -71,15 +72,31 @@ def _execution_summary(calls, bars, cost_bps):
             continue
         result = _execution(o, data, cost_bps)
         if result.get("net_return") is not None:
+            result["signal_date"] = o["date"]
             rows.append((_market_of(o["code"]), result))
 
     def summarize(selected):
+        net = [x["net_return"] for x in selected]
+        by_date = {}
+        for x in selected:
+            by_date.setdefault(x["signal_date"], []).append(x["net_return"])
+        session_net = [sum(values) / len(values) for _, values in sorted(by_date.items())]
         return {
             "n": len(selected),
             "mean_gross_return": (sum(x["gross_return"] for x in selected) / len(selected)
                                   if selected else None),
-            "mean_net_return": (sum(x["net_return"] for x in selected) / len(selected)
-                                if selected else None),
+            "mean_net_return": sum(net) / len(net) if net else None,
+            "median_net_return": median(net) if net else None,
+            "min_net_return": min(net) if net else None,
+            "max_net_return": max(net) if net else None,
+            "positive_n": sum(x > 0 for x in net),
+            # Same-day stock calls are correlated. Give each signal date one
+            # equal-weight vote so a large cohort cannot dominate the average.
+            "sessions": len(session_net),
+            "mean_session_net_return": (sum(session_net) / len(session_net)
+                                        if session_net else None),
+            "median_session_net_return": median(session_net) if session_net else None,
+            "positive_sessions": sum(x > 0 for x in session_net),
         }
 
     trades = [x for _, x in rows]

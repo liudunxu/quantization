@@ -168,11 +168,16 @@ class TestReview(unittest.TestCase):
         self.assertAlmostEqual(row["net_return"], 104 / 103 - 1 - 0.002)
         self.assertEqual(r["execution"]["n"], 1)
         self.assertAlmostEqual(r["execution"]["mean_net_return"], 104 / 103 - 1 - 0.002)
+        self.assertAlmostEqual(r["execution"]["median_net_return"], 104 / 103 - 1 - 0.002)
+        self.assertEqual(r["execution"]["sessions"], 1)
+        self.assertAlmostEqual(r["execution"]["mean_session_net_return"],
+                               104 / 103 - 1 - 0.002)
         from scripts.build_report import review_card
         card = review_card({"review": r})
         self.assertIn("可执行模拟 1 笔", card)
         self.assertIn("扣 20bp", card)
-        self.assertIn("a_share 1 笔", card)
+        self.assertIn("1 个信号日", card)
+        self.assertIn("a_share 1 笔/1 日", card)
 
     def test_down_call_is_not_counted_as_short_profit(self):
         from scripts.review import build_review
@@ -197,6 +202,40 @@ class TestReview(unittest.TestCase):
         ops = [{"date": dates[1].strftime("%Y-%m-%d"), "code": "X.SH",
                 "indicator": "_trend", "direction": -1, "source": "live"}]
         self.assertIsNone(build_review(ops, bars))
+
+    def test_review_card_accepts_legacy_execution_payload(self):
+        from scripts.build_report import review_card
+        review = {"date": "2026-01-05", "n": 1, "hits": 1, "hit_rate": 1.0,
+                  "rows": [], "execution": {
+                      "n": 1, "cost_bps": 20, "mean_gross_return": 0.01,
+                      "mean_net_return": 0.008,
+                      "by_market": {"hk": {"n": 1, "mean_gross_return": 0.01,
+                                           "mean_net_return": 0.008}},
+                  }}
+        card = review_card({"review": review})
+        self.assertIn("平均净收益 +0.80%", card)
+        self.assertIn("hk 1 笔，净 +0.80%", card)
+
+    def test_execution_summary_weights_each_session_equally(self):
+        from scripts.review import _execution_summary
+        calls = [
+            {"date": "2026-01-05", "code": "X", "direction": 1, "source": "live"},
+            {"date": "2026-01-05", "code": "Y", "direction": 1, "source": "live"},
+            {"date": "2026-01-06", "code": "X", "direction": 1, "source": "live"},
+        ]
+        returns = [
+            {"gross_return": 0.102, "net_return": 0.10},
+            {"gross_return": -0.098, "net_return": -0.10},
+            {"gross_return": 0.202, "net_return": 0.20},
+        ]
+        with mock.patch("scripts.review._execution", side_effect=returns):
+            summary = _execution_summary(calls, {"X": object(), "Y": object()}, 20)
+        self.assertEqual(summary["n"], 3)
+        self.assertEqual(summary["sessions"], 2)
+        self.assertAlmostEqual(summary["mean_net_return"], 0.2 / 3)
+        self.assertAlmostEqual(summary["mean_session_net_return"], 0.10)
+        self.assertAlmostEqual(summary["median_net_return"], 0.10)
+        self.assertEqual(summary["positive_sessions"], 1)
 
     def test_no_calls_returns_none(self):
         from scripts.review import build_review

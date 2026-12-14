@@ -15,6 +15,7 @@ Usage:
 
 import argparse
 import json
+import os
 import sys
 import warnings
 from datetime import datetime, timedelta, timezone
@@ -27,6 +28,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from src.data_providers import fetch_stock_data  # noqa: E402
+from src.data_providers.fetch_stock_data import reference_date  # noqa: E402
 
 ETFS = {"510300.SH": "沪深300ETF", "510500.SH": "中证500ETF", "159915.SZ": "创业板ETF"}
 THRESHOLD = 2.0
@@ -77,11 +79,16 @@ def main():
             if df is None or len(df) < 300:
                 print(f"  skip {code}: insufficient rows", file=sys.stderr)
                 continue
+            data_date = pd.to_datetime(df["date"]).max().strftime("%Y-%m-%d")
+            expected = os.environ.get("SUPABASE_AS_OF_A_SHARE") or reference_date(code)
+            if data_date != expected:
+                print(f"  skip {code}: stale bar {data_date} != {expected}", file=sys.stderr)
+                continue
             d = df.set_index(pd.to_datetime(df["date"]))
             d = d[~d.index.duplicated(keep="last")].sort_index()
             st = spike_stats(d["close"].astype(float), d["volume"].astype(float))
             if st:
-                rows.append({"code": code, "name": name, **st})
+                rows.append({"code": code, "name": name, "data_date": data_date, **st})
         except Exception as e:
             print(f"  skip {code}: {str(e)[:60]}", file=sys.stderr)
     if not rows:

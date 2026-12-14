@@ -19,6 +19,7 @@ Usage:
 
 import argparse
 import json
+import os
 import sys
 import warnings
 from datetime import datetime, timedelta, timezone
@@ -30,6 +31,7 @@ warnings.filterwarnings("ignore")
 import pandas as pd  # noqa: E402
 
 from src.data_providers import fetch_stock_data  # noqa: E402
+from src.data_providers.fetch_stock_data import reference_date  # noqa: E402
 
 
 def exposure_from_gap(gap50, band=0.03, step=0.25):
@@ -125,7 +127,9 @@ def etf_volume_spike(days=120, threshold=2.0, session=None):
             df = fetch_stock_data(code, days=days)
             if df is None or len(df) < 30:
                 continue
-            if session and pd.to_datetime(df["date"]).max().strftime("%Y-%m-%d") != session:
+            last = pd.to_datetime(df["date"]).max().strftime("%Y-%m-%d")
+            expected = os.environ.get("SUPABASE_AS_OF_A_SHARE") or reference_date(code)
+            if last != expected or (session and last != session):
                 continue
             v = df["volume"].astype(float)
             vr = v / v.rolling(20).mean()

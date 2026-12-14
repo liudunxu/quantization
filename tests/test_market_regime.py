@@ -76,15 +76,28 @@ class TestSpikeFloor(unittest.TestCase):
 
     def test_detects_spike(self):
         import scripts.market_regime as mr
-        mr.fetch_stock_data = lambda code, days: self._df(spike=(code == "510300.SH"))
-        self.assertEqual(mr.etf_volume_spike(), ["510300.SH"])
+        current = self._df(False)["date"].max().strftime("%Y-%m-%d")
+        with mock.patch.object(mr, "fetch_stock_data",
+                               side_effect=lambda code, days: self._df(spike=(code == "510300.SH"))), \
+             mock.patch.object(mr, "reference_date", return_value=current):
+            self.assertEqual(mr.etf_volume_spike(), ["510300.SH"])
+
+    def test_stale_shared_session_does_not_trigger(self):
+        import scripts.market_regime as mr
+        stale = self._df(True)["date"].max().strftime("%Y-%m-%d")
+        with mock.patch.object(mr, "fetch_stock_data", return_value=self._df(True)), \
+             mock.patch.object(mr, "reference_date", return_value="2026-12-14"):
+            self.assertEqual(mr.etf_volume_spike(session=stale), [])
 
     def test_no_spike_or_failure_returns_empty(self):
         import scripts.market_regime as mr
-        mr.fetch_stock_data = lambda code, days: self._df(spike=False)
-        self.assertEqual(mr.etf_volume_spike(), [])
-        mr.fetch_stock_data = lambda code, days: None
-        self.assertEqual(mr.etf_volume_spike(), [])
+        current = self._df(False)["date"].max().strftime("%Y-%m-%d")
+        with mock.patch.object(mr, "fetch_stock_data", return_value=self._df(False)), \
+             mock.patch.object(mr, "reference_date", return_value=current):
+            self.assertEqual(mr.etf_volume_spike(), [])
+        with mock.patch.object(mr, "fetch_stock_data", return_value=None), \
+             mock.patch.object(mr, "reference_date", return_value=current):
+            self.assertEqual(mr.etf_volume_spike(), [])
 
 
 class TestSuggestedExposure(unittest.TestCase):
