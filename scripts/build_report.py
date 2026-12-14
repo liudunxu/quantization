@@ -198,18 +198,28 @@ def regime_card(payload):
         n = m.get("contributing", m.get("n", 0))
         expected = m.get("expected", m.get("n", n))
         data_date = m.get("data_date", "-")
+        research = m.get("execution_research")
+        research_str = ""
+        if research:
+            s, b = research["strategy"], research["buy_hold"]
+            research_str = (
+                f"<div style='font-size:11px;color:var(--muted);margin-top:6px'>"
+                f"开盘执行回溯（非承诺）：策略 {s['total_return']:+.1%} / "
+                f"Sharpe {s['sharpe']:.2f} / 回撤 {s['max_drawdown']:.1%}；"
+                f"持有 {b['total_return']:+.1%}；换仓 {s['rebalances']} 次。"
+                "分数仓位、当前成分，未含整手/容量。</div>"
+            )
         cards.append(
             f"<div class='kv'><div class='k'>{html.escape(str(g))}（{n}/{expected} 只 · {data_date}）</div>"
             f"<div class='v' style='color:{'var(--up)' if bull else 'var(--down)'}'>"
             f"{'多头' if bull else '空头'} · 建议仓位 {exp:.0%}{scaled}{spike}</div>"
             f"<div style='font-size:12px;color:var(--muted)'>{gap_str} · "
-            f"{m.get('trend_strength', 0)}/3 均线上方{vol_str}</div></div>"
+            f"{m.get('trend_strength', 0)}/3 均线上方{vol_str}</div>{research_str}</div>"
         )
     return (
         "<div class='card' style='margin-bottom:16px'>"
         "<div style='font-size:13px;color:var(--muted);margin-bottom:10px'>"
-        "Watchlist 篮子状态 · 建议仓位（等权趋势风控 + 波动率目标 · 历史收盘到收盘研究："
-        "A股 Sharpe 0.80→1.14、回撤 −46%→−12%，2022–2026；非次日开盘可成交业绩）</div>"
+        "Watchlist 篮子状态 · 建议仓位（等权趋势风控 + 波动率目标；各市场卡含次日开盘调仓与换仓成本回溯，非收益承诺）</div>"
         f"<div class='grid'>{''.join(cards)}</div></div>"
     )
 

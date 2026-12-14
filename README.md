@@ -44,6 +44,8 @@ python scripts/scan.py --zone hk --direction up --output json
 
 # 市场状态 + 建议仓位（等权篮子 vs MA50/100/200）
 python scripts/market_regime.py
+# 附加次日开盘调仓、换仓成本、同篮子买入持有对比的回溯研究
+python scripts/market_regime.py --execution-stats
 
 # 生成静态每日信号页
 python scripts/build_report.py signals.json site/ market_regime.json
@@ -76,7 +78,7 @@ python scripts/build_report.py signals.json site/ market_regime.json
 按市场固定为信号中最常见的预测日期，后续步骤即使跨收盘也不会接纳新 bar。补数步骤仍会联网。
 
 - 手动触发：`gh workflow run daily-signals.yml`
-- 页面顶部：**Watchlist 篮子状态 + 研究建议仓位**（默认覆盖完整 watchlist，展示实际/期望成分数与数据日期；历史收盘到收盘研究，非可成交业绩）
+- 页面顶部：**Watchlist 篮子状态 + 研究建议仓位**（默认覆盖完整 watchlist，展示实际/期望成分数与数据日期；每日任务附 `execution_research`：次日开盘调仓、按换仓比例扣费、同篮子买入持有对比。分数仓位回溯存在幸存者偏差，未含整手/容量，非收益承诺）
 - 表格：按**趋势 MA50 强度**降序，含方向及其来源规则、20 日动量、主要因素；数据日期与生成时间分开展示，过期会出红字提示
 - **AI 市场点评（可选）**：每次运行自动从 OpenRouter 免费模型里挑一个能用的，对当日信号做一段
   描述性总结（不预测涨跌、不给买卖建议）。无 key / 无可用模型 / 调用失败都会跳过，不阻塞报告。

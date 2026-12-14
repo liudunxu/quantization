@@ -10,7 +10,13 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from scripts.market_regime import basket_regime, exposure_from_gap, suggested_exposure
+from scripts.market_regime import (
+    _execution_returns,
+    basket_execution_stats,
+    basket_regime,
+    exposure_from_gap,
+    suggested_exposure,
+)
 
 
 def _df(dates, start, end):
@@ -64,6 +70,18 @@ class TestComputeUniverse(unittest.TestCase):
             result = mr.compute_market_regime()
         self.assertEqual(fetch.call_count, len(codes))
         self.assertEqual(result["markets"]["A股"]["expected"], 3)
+    def test_execution_stats_are_opt_in(self):
+        import scripts.market_regime as mr
+        dates = pd.bdate_range("2026-01-01", periods=120)
+        codes = ["000001.SH", "000002.SH", "000003.SH"]
+        with mock.patch("scripts.scan.load_watchlist", return_value=codes), \
+             mock.patch.object(mr, "fetch_stock_data", return_value=_df(dates, 10, 20)), \
+             mock.patch.object(mr, "etf_volume_spike", return_value=[]), \
+             mock.patch.object(mr, "etf_spike_dates", return_value=set()), \
+             mock.patch.object(mr, "basket_execution_stats", return_value={"marker": 1}) as stats:
+            result = mr.compute_market_regime(execution_stats=True)
+        stats.assert_called_once()
+        self.assertEqual(result["markets"]["A股"]["execution_research"], {"marker": 1})
 
 
 class TestSpikeFloor(unittest.TestCase):
@@ -98,6 +116,29 @@ class TestSpikeFloor(unittest.TestCase):
         with mock.patch.object(mr, "fetch_stock_data", return_value=None), \
              mock.patch.object(mr, "reference_date", return_value=current):
             self.assertEqual(mr.etf_volume_spike(), [])
+class TestExecutionReturns(unittest.TestCase):
+    def test_close_signal_trades_at_next_open_with_turnover_cost(self):
+        dates = pd.bdate_range("2026-01-01", periods=4)
+        opens = pd.Series([100.0, 110.0, 99.0, 108.9], index=dates)
+        exposure = pd.Series([1.0, 0.0, 1.0, np.nan], index=dates)
+        strategy, benchmark, turnover = _execution_returns(opens, exposure, 0.002)
+        self.assertEqual(len(strategy), 2)
+        self.assertAlmostEqual(strategy.iloc[0], -0.002)
+        self.assertAlmostEqual(strategy.iloc[1], 0.098)
+        self.assertAlmostEqual(benchmark.iloc[0], -0.1)
+        self.assertAlmostEqual(benchmark.iloc[1], 0.1)
+        self.assertEqual(turnover.tolist(), [1.0, 1.0])
+
+    def test_historical_spike_overrides_exposure_to_full(self):
+        dates = pd.bdate_range("2026-01-01", periods=120)
+        df = pd.DataFrame({"date": dates, "close": [100.0] * 120,
+                           "open": [100.0] * 120})
+        dfs = {"A": df, "B": df.copy(), "C": df.copy()}
+        with mock.patch("scripts.market_regime.suggested_exposure", return_value=0.0):
+            stats = basket_execution_stats(dfs, spike_dates=[dates[-3]])
+        self.assertEqual(stats["spike_days"], 1)
+        self.assertTrue(stats["rule"].endswith("+etf_spike"))
+        self.assertEqual(stats["strategy"]["rebalances"], 2)
 
 
 class TestSuggestedExposure(unittest.TestCase):

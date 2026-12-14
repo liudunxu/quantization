@@ -54,6 +54,18 @@ class TestReportApi(unittest.TestCase):
         html = build_report.build(rows, "2026-12-11 19:00", "2026-12-14", regime=regime)
         self.assertNotIn("今日操作参考", html)
         self.assertNotIn("可于该日开盘执行", html)
+    def test_regime_card_labels_execution_metrics_as_research(self):
+        regime = {"markets": {"A股": {
+            "regime": "bear", "suggested_exposure": 0.0,
+            "execution_research": {
+                "strategy": {"total_return": 0.1, "sharpe": 1.2,
+                             "max_drawdown": -0.1, "rebalances": 5},
+                "buy_hold": {"total_return": 0.2},
+            },
+        }}}
+        html = build_report.regime_card(regime)
+        self.assertIn("开盘执行回溯（非承诺）", html)
+        self.assertIn("换仓 5 次", html)
 
 
 class TestStaleAnchor(unittest.TestCase):

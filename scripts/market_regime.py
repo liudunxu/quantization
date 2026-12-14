@@ -28,6 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 warnings.filterwarnings("ignore")
 
+import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from src.data_providers import fetch_stock_data  # noqa: E402
@@ -57,34 +58,36 @@ def suggested_exposure(gap50, vol20, band=0.03, step=0.25, target_vol=0.15):
     return round(min(1.0, target_vol / vol20) * base / step) * step
 
 
-def basket_regime(dfs):
+def _basket_prices(dfs, column="close"):
     dates = sorted(set().union(*[set(pd.to_datetime(d["date"])) for d in dfs.values()]))
     dates = pd.DatetimeIndex(dates)
-    close = pd.DataFrame(index=dates)
+    frame = pd.DataFrame(index=dates)
     for c, df in dfs.items():
-        s = df.set_index(pd.to_datetime(df["date"]))["close"]
-        close[c] = s[~s.index.duplicated(keep="last")]
-    raw = close.reindex(dates)
-    close = raw.ffill()
-    # A trailing date where most stocks have no bar (one provider lags a session)
-    # mixes stale closes with a few live ones — cut back to the last real session.
+        s = df.set_index(pd.to_datetime(df["date"]))[column]
+        frame[c] = s[~s.index.duplicated(keep="last")]
+    raw = frame.reindex(dates)
+    filled = raw.ffill() if column == "close" else raw
+    # Cut a trailing session where most constituents have no real bar.
     ok = raw.notna().sum(axis=1) * 2 >= len(dfs)
     if ok.any():
-        close = close.loc[: ok[ok].index[-1]]
-    # Normalize each stock at its OWN first valid close. Dividing by the
-    # union's first row NaNs out every stock whose history starts later, and
-    # mean(axis=1) then silently drops it — the "basket" would reflect only
-    # the 1-2 stocks with the longest history and flip with the data source.
-    base = close.apply(lambda s: s.loc[s.first_valid_index()])
-    norm = close.div(base, axis=1)
+        filled = filled.loc[: ok[ok].index[-1]]
+    # Normalize at each constituent's own first valid price, not the union start.
+    base = filled.apply(lambda s: s.loc[s.first_valid_index()]
+                        if s.first_valid_index() is not None else float("nan"))
+    norm = filled.div(base, axis=1)
     basket = norm.mean(axis=1).dropna()
+    return basket, norm
+
+
+def basket_regime(dfs):
+    basket, norm = _basket_prices(dfs)
     if len(basket) < 60:
         return None
     last = basket.iloc[-1]
     out = {
         "n": len(dfs),
         "contributing": int(norm.iloc[-1].notna().sum()),
-        "data_date": close.index[-1].strftime("%Y-%m-%d"),
+        "data_date": norm.index[-1].strftime("%Y-%m-%d"),
         "basket": float(last),
     }
     above_count = 0
@@ -109,6 +112,75 @@ def basket_regime(dfs):
     out["suggested_exposure"] = suggested_exposure(out["gap50"], vol20)
     out["trend_strength"] = above_count  # 0..3 MAs above
     return out
+
+
+def _execution_returns(open_basket, exposure, cost):
+    """Close-t exposure trades at open t+1 and is held to the next open."""
+    position = exposure.shift(1)
+    previous = exposure.shift(2)
+    ret = open_basket.pct_change()
+    valid = (position.notna() & previous.notna() & ret.notna()
+             & np.isfinite(ret) & (ret > -1))
+    turnover = (position - previous).abs()
+    strategy = position * ret - turnover * cost
+    return strategy[valid], ret[valid], turnover[valid]
+
+
+def basket_execution_stats(dfs, cost=0.002, spike_dates=()):
+    """Fractional basket research with next-open fills and turnover costs."""
+    close, _ = _basket_prices(dfs)
+    opens, _ = _basket_prices(dfs, "open")
+    dates = close.index.intersection(opens.index)
+    close = close.loc[dates]
+    opens = opens.loc[dates]
+    if len(dates) < 100:
+        return None
+
+    ma50 = close.rolling(50).mean()
+    gap = close / ma50 - 1
+    vol = close.pct_change().rolling(20).std() * 252 ** 0.5
+    ready = ma50.notna() & vol.notna() & np.isfinite(gap) & np.isfinite(vol)
+    exposure = pd.Series(np.nan, index=dates)
+    for date in dates[ready]:
+        exposure.loc[date] = suggested_exposure(float(gap.loc[date]), float(vol.loc[date]))
+    spikes = {pd.Timestamp(d).strftime("%Y-%m-%d") for d in spike_dates}
+    for date in dates:
+        if date.strftime("%Y-%m-%d") in spikes:
+            exposure.loc[date] = 1.0
+
+    strategy, benchmark, turnover = _execution_returns(opens, exposure, cost)
+    if len(strategy) < 20:
+        return None
+
+    def metrics(returns):
+        equity = (1 + returns).cumprod()
+        std = returns.std()
+        return {
+            "total_return": float(equity.iloc[-1] - 1),
+            "sharpe": float(returns.mean() / std * np.sqrt(252)) if std > 0 else 0.0,
+            "max_drawdown": float((equity / equity.cummax() - 1).min()),
+        }
+
+    strategy_metrics = metrics(strategy)
+    benchmark_metrics = metrics(benchmark)
+    strategy_metrics.update({
+        "rebalances": int((turnover > 0).sum()),
+        "turnover": float(turnover.sum()),
+    })
+    return {
+        "rule": "trend_ramp_vol_target" + ("+etf_spike" if spikes else ""),
+        "sessions": len(strategy),
+        "start_date": strategy.index[0].strftime("%Y-%m-%d"),
+        "end_date": strategy.index[-1].strftime("%Y-%m-%d"),
+        "cost_per_turnover": cost,
+        "spike_days": sum(d.strftime("%Y-%m-%d") in spikes for d in dates),
+        "strategy": strategy_metrics,
+        "buy_hold": benchmark_metrics,
+        "excess_total_return": (strategy_metrics["total_return"]
+                                - benchmark_metrics["total_return"]),
+        "caveat": ("当前 watchlist 分数仓位回溯；次日开盘调仓并按换仓比例扣费，"
+                   "未模拟整手、容量与冲击成本，存在幸存者偏差，非收益承诺。"),
+    }
 
 
 ETF_VOLUME = ("510300.SH", "510500.SH", "159915.SZ")
@@ -140,7 +212,23 @@ def etf_volume_spike(days=120, threshold=2.0, session=None):
     return hit
 
 
-def compute_market_regime(codes=None, days=400, max_stocks=None):
+def etf_spike_dates(days=400, threshold=2.0):
+    """Historical spike dates for the exact overlay used by basket_regime."""
+    dates = set()
+    for code in ETF_VOLUME:
+        try:
+            df = fetch_stock_data(code, days=days)
+            if df is None or len(df) < 30:
+                continue
+            volume = df["volume"].astype(float)
+            ratio = volume / volume.rolling(20).mean()
+            dates.update(pd.to_datetime(df.loc[ratio > threshold, "date"]).dt.strftime("%Y-%m-%d"))
+        except Exception:
+            continue
+    return dates
+
+
+def compute_market_regime(codes=None, days=400, max_stocks=None, execution_stats=False):
     """Compute per-market watchlist basket regime + suggested exposure."""
     from scripts.scan import load_watchlist
     if codes is None:
@@ -170,6 +258,11 @@ def compute_market_regime(codes=None, days=400, max_stocks=None):
         reg = basket_regime(dfs)
         if reg:
             reg["expected"] = requested[g]
+            if execution_stats:
+                spikes = etf_spike_dates(days=days) if g == "A股" else set()
+                research = basket_execution_stats(dfs, spike_dates=spikes)
+                if research:
+                    reg["execution_research"] = research
             if g == "A股":
                 hit = etf_volume_spike(session=reg["data_date"])
                 reg["spike_etfs"] = hit
@@ -187,10 +280,13 @@ def main():
     ap.add_argument("--days", type=int, default=400)
     ap.add_argument("--out", type=str, default=None)
     ap.add_argument("--codes", type=str, default=None)
+    ap.add_argument("--execution-stats", action="store_true",
+                    help="add next-open/turnover-cost basket research metrics")
     args = ap.parse_args()
 
     codes = args.codes.split(",") if args.codes else None
-    result = compute_market_regime(codes=codes, days=args.days, max_stocks=args.max_stocks)
+    result = compute_market_regime(codes=codes, days=args.days, max_stocks=args.max_stocks,
+                                   execution_stats=args.execution_stats)
     for g, reg in result["markets"].items():
         scaled = reg["suggested_exposure"] < reg["trend_exposure"]
         spike = reg.get("spike_today")

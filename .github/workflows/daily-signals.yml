@@ -107,7 +107,7 @@ jobs:
                       env.write(f"SUPABASE_AS_OF_{market.upper()}={session}\n")
           PY
       - name: Market regime (basket trend -> suggested exposure)
-        run: python scripts/market_regime.py --out market_regime.json
+        run: python scripts/market_regime.py --execution-stats --out market_regime.json
         continue-on-error: true
       # Optional: an LLM reads the day's signals and writes a short commentary.
       # Every failure path (no key, no free model, API error) is a no-op, so the
