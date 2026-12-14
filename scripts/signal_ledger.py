@@ -152,17 +152,35 @@ def aggregate(records, min_samples=MIN_SAMPLES):
     """records: iterable of (indicator, horizon, direction, forward_return)."""
     buckets = {}
     for key, h, direction, ret in records:
-        b = buckets.setdefault((key, h), {"n": 0, "hit": 0})
+        b = buckets.setdefault((key, h), {"n": 0, "hit": 0, "up": 0, "down": 0})
         b["n"] += 1
+        if ret > 0:
+            b["up"] += 1
+        elif ret < 0:
+            b["down"] += 1
         if ret != 0 and (ret > 0) == (direction > 0):
             b["hit"] += 1
     out = {}
     for (key, h), b in buckets.items():
         entry = out.setdefault(key, {"name": INDICATORS.get(key, {}).get("name", key),
                                      "importance": INDICATORS.get(key, {}).get("importance")})
+        enough = b["n"] >= min_samples
+        hit_raw = b["hit"] / b["n"]
+        up_raw = b["up"] / b["n"]
+        down_raw = b["down"] / b["n"]
+        best_raw = max(up_raw, down_raw)
+        hit_rate = round(hit_raw, 4) if enough else None
+        baseline_up = round(up_raw, 4) if enough else None
+        baseline_down = round(down_raw, 4) if enough else None
+        best_baseline = round(best_raw, 4) if enough else None
         entry[f"h{h}"] = {
             "n": b["n"],
-            "hit_rate": round(b["hit"] / b["n"], 4) if b["n"] >= min_samples else None,
+            "hit_rate": hit_rate,
+            "baseline_up": baseline_up,
+            "baseline_down": baseline_down,
+            "best_baseline": best_baseline,
+            "edge_vs_best_baseline": (round(hit_raw - best_raw, 4)
+                                      if enough else None),
         }
     return out
 

@@ -35,6 +35,12 @@ class TestAggregate(unittest.TestCase):
         entry = aggregate(recs)["rsi"]["h5"]
         self.assertEqual(entry["n"], 29)
         self.assertIsNone(entry["hit_rate"])
+    def test_edge_is_measured_against_best_constant_baseline(self):
+        recs = [("ma", 1, 1, 0.02)] * 10 + [("ma", 1, 1, -0.02)] * 20
+        entry = aggregate(recs)["ma"]["h1"]
+        self.assertEqual(entry["hit_rate"], round(10 / 30, 4))
+        self.assertEqual(entry["best_baseline"], round(20 / 30, 4))
+        self.assertEqual(entry["edge_vs_best_baseline"], round(-10 / 30, 4))
 
 
 class TestEvaluate(unittest.TestCase):
