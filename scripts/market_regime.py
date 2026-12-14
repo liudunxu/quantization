@@ -167,6 +167,21 @@ def basket_execution_stats(dfs, cost=0.002, spike_dates=()):
         "rebalances": int((turnover > 0).sum()),
         "turnover": float(turnover.sum()),
     })
+    subperiods = []
+    mid = len(strategy) // 2
+    for part in (strategy.iloc[:mid], strategy.iloc[mid:]):
+        if len(part) < 20:
+            continue
+        bench_part = benchmark.loc[part.index]
+        sm, bm = metrics(part), metrics(bench_part)
+        subperiods.append({
+            "start_date": part.index[0].strftime("%Y-%m-%d"),
+            "end_date": part.index[-1].strftime("%Y-%m-%d"),
+            "sessions": len(part),
+            "strategy": sm,
+            "buy_hold": bm,
+            "excess_total_return": sm["total_return"] - bm["total_return"],
+        })
     return {
         "rule": "trend_ramp_vol_target" + ("+etf_spike" if spikes else ""),
         "sessions": len(strategy),
@@ -176,6 +191,7 @@ def basket_execution_stats(dfs, cost=0.002, spike_dates=()):
         "spike_days": sum(d.strftime("%Y-%m-%d") in spikes for d in dates),
         "strategy": strategy_metrics,
         "buy_hold": benchmark_metrics,
+        "subperiods": subperiods,
         "excess_total_return": (strategy_metrics["total_return"]
                                 - benchmark_metrics["total_return"]),
         "caveat": ("当前 watchlist 分数仓位回溯；次日开盘调仓并按换仓比例扣费，"

@@ -141,6 +141,8 @@ class TestExecutionReturns(unittest.TestCase):
         self.assertEqual(stats["spike_days"], 1)
         self.assertTrue(stats["rule"].endswith("+etf_spike"))
         self.assertEqual(stats["strategy"]["rebalances"], 2)
+        self.assertEqual(len(stats["subperiods"]), 2)
+        self.assertEqual(sum(p["sessions"] for p in stats["subperiods"]), stats["sessions"])
 
 
 class TestSuggestedExposure(unittest.TestCase):
