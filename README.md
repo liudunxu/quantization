@@ -93,6 +93,8 @@ python scripts/build_report.py signals.json site/ market_regime.json
   不按做空收益计算。除均值外，同时提供每笔中位数/极值、正收益笔数，以及按信号日等权的
   平均净收益和正收益天数，避免某天信号过多或单日大涨主导结论。页面顶部「昨日复盘」卡片 + `api.json.review`。
   注意：历史表现不保证未来收益；总体或任一分市场不足 30 笔、或少于 10 个信号日时，不作为交易依据。
+  API 以 `sample_ready` 表示样本量是否达标，`session_returns_positive` 表示按日均值与中位数是否同时为正，
+  `research_gate_pass` 仅在两者同时满足时为真；它只是研究门槛，不是盈利保证。
 - **港股开盘跳空预估**（`scripts/hk_gap.py`）：ADR 隔夜信号预测今日开盘高开/低开，
   实测命中率 ~65%（唯一 >55% 的信号）。**不可用于当日建仓**（信号在收盘后才产生），
   页面红字标明，仅供持仓参考；`api.json.hk_gap`。

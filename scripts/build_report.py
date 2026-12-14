@@ -421,6 +421,15 @@ def review_card(payload):
         )
     else:
         execution = "累计实时 UP 暂无可执行模拟结果。"
+    if "research_gate_pass" in e:
+        if e["research_gate_pass"]:
+            execution += "已达到前向研究门槛（仍非盈利保证）。"
+        elif e.get("sample_ready"):
+            execution += "样本量已足，但按日平均与中位净收益未同时为正，研究门槛未通过。"
+        else:
+            execution += (f"前向研究门槛未通过：至少 30 笔/10 个信号日，"
+                          f"当前 {e.get('n', 0)} 笔/{e.get('sessions', 0)} 日。")
+
     def market_return(market, g):
         text = f"{market} {g['n']} 笔"
         if g.get("sessions") is not None:

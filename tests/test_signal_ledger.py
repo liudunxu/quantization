@@ -178,6 +178,7 @@ class TestReview(unittest.TestCase):
         self.assertIn("扣 20bp", card)
         self.assertIn("1 个信号日", card)
         self.assertIn("a_share 1 笔/1 日", card)
+        self.assertIn("研究门槛未通过", card)
 
     def test_down_call_is_not_counted_as_short_profit(self):
         from scripts.review import build_review
@@ -236,10 +237,29 @@ class TestReview(unittest.TestCase):
         self.assertAlmostEqual(summary["mean_session_net_return"], 0.10)
         self.assertAlmostEqual(summary["median_net_return"], 0.10)
         self.assertEqual(summary["positive_sessions"], 1)
+        self.assertFalse(summary["sample_ready"])
+        self.assertTrue(summary["session_returns_positive"])
+        self.assertFalse(summary["research_gate_pass"])
+
+    def test_research_gate_requires_enough_sessions_and_positive_returns(self):
+        from scripts.review import _execution_summary
+        dates = pd.bdate_range("2026-01-01", periods=10).strftime("%Y-%m-%d")
+        calls = [{"date": date, "code": "X", "direction": 1, "source": "live"}
+                 for date in dates for _ in range(3)]
+        with mock.patch("scripts.review._execution",
+                        side_effect=lambda *_args: {"gross_return": 0.012, "net_return": 0.01}):
+            summary = _execution_summary(calls, {"X": object()}, 20)
+        self.assertEqual(summary["n"], 30)
+        self.assertEqual(summary["sessions"], 10)
+        self.assertTrue(summary["sample_ready"])
+        self.assertTrue(summary["session_returns_positive"])
+        self.assertTrue(summary["research_gate_pass"])
 
     def test_no_calls_returns_none(self):
         from scripts.review import build_review
         self.assertIsNone(build_review([], {}))
+
+
 class TestLiveOnlyStats(unittest.TestCase):
     def test_daily_live_only_stats_do_not_load_or_score_replay(self):
         from scripts import signal_ledger as sl

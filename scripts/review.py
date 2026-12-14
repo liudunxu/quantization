@@ -27,6 +27,9 @@ import pandas as pd  # noqa: E402
 from scripts.signal_ledger import _market_of, load_opinions  # noqa: E402
 from src.data_providers import fetch_stock_data  # noqa: E402
 
+MIN_EXECUTION_TRADES = 30
+MIN_EXECUTION_SESSIONS = 10
+
 
 def _closes(data):
     return data if isinstance(data, pd.Series) else data["close"]
@@ -81,6 +84,10 @@ def _execution_summary(calls, bars, cost_bps):
         for x in selected:
             by_date.setdefault(x["signal_date"], []).append(x["net_return"])
         session_net = [sum(values) / len(values) for _, values in sorted(by_date.items())]
+        mean_session = sum(session_net) / len(session_net) if session_net else None
+        median_session = median(session_net) if session_net else None
+        sample_ready = len(net) >= MIN_EXECUTION_TRADES and len(session_net) >= MIN_EXECUTION_SESSIONS
+        session_returns_positive = bool(session_net) and mean_session > 0 and median_session > 0
         return {
             "n": len(selected),
             "mean_gross_return": (sum(x["gross_return"] for x in selected) / len(selected)
@@ -93,10 +100,12 @@ def _execution_summary(calls, bars, cost_bps):
             # Same-day stock calls are correlated. Give each signal date one
             # equal-weight vote so a large cohort cannot dominate the average.
             "sessions": len(session_net),
-            "mean_session_net_return": (sum(session_net) / len(session_net)
-                                        if session_net else None),
-            "median_session_net_return": median(session_net) if session_net else None,
+            "mean_session_net_return": mean_session,
+            "median_session_net_return": median_session,
             "positive_sessions": sum(x > 0 for x in session_net),
+            "sample_ready": sample_ready,
+            "session_returns_positive": session_returns_positive,
+            "research_gate_pass": sample_ready and session_returns_positive,
         }
 
     trades = [x for _, x in rows]
