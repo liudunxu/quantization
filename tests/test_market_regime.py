@@ -78,10 +78,12 @@ class TestComputeUniverse(unittest.TestCase):
              mock.patch.object(mr, "fetch_stock_data", return_value=_df(dates, 10, 20)), \
              mock.patch.object(mr, "etf_volume_spike", return_value=[]), \
              mock.patch.object(mr, "etf_spike_dates", return_value=set()), \
-             mock.patch.object(mr, "basket_execution_stats", return_value={"marker": 1}) as stats:
+             mock.patch.object(mr, "basket_execution_stats", return_value={"marker": 1}) as stats, \
+             mock.patch.object(mr, "etf_research_basket", return_value={"marker": 2}):
             result = mr.compute_market_regime(execution_stats=True)
         stats.assert_called_once()
         self.assertEqual(result["markets"]["A股"]["execution_research"], {"marker": 1})
+        self.assertEqual(result["research_baskets"]["A股宽基ETF"], {"marker": 2})
 
 
 class TestSpikeFloor(unittest.TestCase):

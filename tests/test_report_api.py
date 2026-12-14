@@ -66,6 +66,13 @@ class TestReportApi(unittest.TestCase):
         html = build_report.regime_card(regime)
         self.assertIn("开盘执行回溯（非承诺）", html)
         self.assertIn("换仓 5 次", html)
+    def test_etf_research_basket_is_labeled_separately(self):
+        payload = {"research_baskets": {"A股宽基ETF": {
+            "regime": "bear", "suggested_exposure": 0.0,
+        }}}
+        html = build_report.regime_card(payload)
+        self.assertIn("A股宽基ETF（研究）", html)
+        self.assertIn("研究仓位 0%", html)
 
 
 class TestStaleAnchor(unittest.TestCase):

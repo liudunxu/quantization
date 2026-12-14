@@ -228,6 +228,33 @@ def etf_spike_dates(days=400, threshold=2.0):
     return dates
 
 
+def etf_research_basket(days=400):
+    """Separate investable ETF basket; never mixed into the watchlist market."""
+    dfs = {}
+    for code in ETF_VOLUME:
+        try:
+            df = fetch_stock_data(code, days=days)
+            if df is not None and len(df) >= 120:
+                dfs[code] = df.reset_index(drop=True)
+        except Exception:
+            continue
+    if len(dfs) < 3:
+        return None
+    reg = basket_regime(dfs)
+    if not reg:
+        return None
+    reg["expected"] = len(ETF_VOLUME)
+    research = basket_execution_stats(dfs, spike_dates=etf_spike_dates(days=days))
+    if research:
+        reg["execution_research"] = research
+    hit = etf_volume_spike(session=reg["data_date"])
+    reg["spike_etfs"] = hit
+    reg["spike_today"] = bool(hit)
+    if hit:
+        reg["suggested_exposure"] = 1.0
+    return reg
+
+
 def compute_market_regime(codes=None, days=400, max_stocks=None, execution_stats=False):
     """Compute per-market watchlist basket regime + suggested exposure."""
     from scripts.scan import load_watchlist
@@ -270,6 +297,10 @@ def compute_market_regime(codes=None, days=400, max_stocks=None, execution_stats
                 if hit:  # volume spike overrides the trend call to full exposure
                     reg["suggested_exposure"] = 1.0
             result["markets"][g] = reg
+    if execution_stats:
+        etf_basket = etf_research_basket(days=days)
+        if etf_basket:
+            result["research_baskets"] = {"A股宽基ETF": etf_basket}
     return result
 
 
@@ -298,6 +329,15 @@ def main():
               + f", {reg['trend_strength']}/3 均线上方, "
               f"有效 {reg.get('contributing', reg['n'])}/{reg.get('expected', reg['n'])} 只, "
                f"数据 {reg.get('data_date', '-')}]")
+
+    for name, reg in result.get("research_baskets", {}).items():
+        print(f"{name}（研究）: {reg['regime']} -> 研究仓位 {reg['suggested_exposure']:.0%}, "
+              f"数据 {reg.get('data_date', '-')}")
+        research = reg.get("execution_research")
+        if research:
+            s = research["strategy"]
+            print(f"  开盘执行回溯: {s['total_return']:+.1%}, Sharpe {s['sharpe']:.2f}, "
+                  f"回撤 {s['max_drawdown']:.1%}, 超额 {research['excess_total_return']:+.1%}")
 
     if args.out:
         Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=2))

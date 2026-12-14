@@ -182,14 +182,18 @@ def dir_text(d):
 def regime_card(payload):
     """Market regime + suggested exposure — the project's most robust edge."""
     markets = (payload or {}).get("markets") or {}
-    if not markets:
+    research_baskets = (payload or {}).get("research_baskets") or {}
+    if not markets and not research_baskets:
         return ""
     cards = []
-    for g, m in markets.items():
+    entries = [(g, m, False) for g, m in markets.items()]
+    entries += [(f"{name}（研究）", m, True) for name, m in research_baskets.items()]
+    for g, m, is_research in entries:
         bull = m.get("regime") == "bull"
         exp = m.get("suggested_exposure") or 0
         trend_exp = m.get("trend_exposure", exp)
         scaled = f"（趋势 {trend_exp:.0%} × 波动率下调）" if trend_exp > exp else ""
+        position_label = "研究仓位" if is_research else "建议仓位"
         spike = " · <b>ETF 放量日，覆盖为满仓</b>" if m.get("spike_today") else ""
         gap = m.get("gap50")
         gap_str = f"MA50 {gap:+.1%}" if isinstance(gap, (int, float)) else "MA50 n/a"
@@ -212,14 +216,15 @@ def regime_card(payload):
         cards.append(
             f"<div class='kv'><div class='k'>{html.escape(str(g))}（{n}/{expected} 只 · {data_date}）</div>"
             f"<div class='v' style='color:{'var(--up)' if bull else 'var(--down)'}'>"
-            f"{'多头' if bull else '空头'} · 建议仓位 {exp:.0%}{scaled}{spike}</div>"
+            f"{'多头' if bull else '空头'} · {position_label} {exp:.0%}{scaled}{spike}</div>"
             f"<div style='font-size:12px;color:var(--muted)'>{gap_str} · "
             f"{m.get('trend_strength', 0)}/3 均线上方{vol_str}</div>{research_str}</div>"
         )
     return (
         "<div class='card' style='margin-bottom:16px'>"
         "<div style='font-size:13px;color:var(--muted);margin-bottom:10px'>"
-        "Watchlist 篮子状态 · 建议仓位（等权趋势风控 + 波动率目标；各市场卡含次日开盘调仓与换仓成本回溯，非收益承诺）</div>"
+        "Watchlist 篮子状态 · 建议仓位（等权趋势风控 + 波动率目标；宽基 ETF 为独立研究仓位。"
+        "各卡含次日开盘调仓与换仓成本回溯，非收益承诺）</div>"
         f"<div class='grid'>{''.join(cards)}</div></div>"
     )
 
