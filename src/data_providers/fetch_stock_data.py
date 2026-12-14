@@ -153,6 +153,7 @@ class StockDataFetcher:
         Falls back to the pure network chain when Supabase is not configured or
         the stored data cannot satisfy the reference session. SUPABASE_ONLY=1
         disables all network fallback and returns whatever completed bars exist.
+        SUPABASE_AS_OF_{A_SHARE,HK,US} pins that read to the scan's session.
         """
         if as_of is None and self._get_market(stock_code) in ("a_share", "hk"):
             as_of = reference_date(stock_code)
@@ -161,6 +162,16 @@ class StockDataFetcher:
                 logger.error("[StockDataFetcher] SUPABASE_ONLY=1 but credentials are missing")
                 return pd.DataFrame()
             try:
+                pinned = os.environ.get(
+                    f"SUPABASE_AS_OF_{self._get_market(stock_code).upper()}"
+                )
+                if pinned:
+                    # Freeze downstream reads to the scan's completed session.
+                    # Older explicit history queries stay older; newer clocks
+                    # must not admit bars that the scan never validated.
+                    as_of = min(pd.Timestamp(as_of or pinned), pd.Timestamp(pinned)).strftime(
+                        "%Y-%m-%d"
+                    )
                 from .supabase_store import get_bars
                 stored = _through_session(get_bars(stock_code), as_of)
                 return stored.tail(days).reset_index(drop=True)
@@ -188,6 +199,7 @@ class StockDataFetcher:
                     self._store_refreshed.add((stock_code, str(as_of)))
             return df
         last = stored["date"].max().normalize()
+        store_adequate = len(stored) >= required
         refresh_key = (stock_code, str(as_of)) if as_of is not None else None
         refresh_current = (as_of is not None and last == pd.Timestamp(as_of)
                            and refresh_key not in self._store_refreshed)
@@ -201,7 +213,8 @@ class StockDataFetcher:
             stored = stored.loc[stored["date"].dt.normalize() < pd.Timestamp(as_of)].copy()
         # only the gap beyond the watermark is fetched
         gap_days = max(30, days - len(stored))
-        df = self._fetch_network(stock_code, gap_days, providers, as_of, min_rows)
+        tail_min_rows = 1 if store_adequate else min_rows
+        df = self._fetch_network(stock_code, gap_days, providers, as_of, tail_min_rows)
         if not df.empty:
             # Stored bars can sit on an older forward-adjustment basis than a
             # fresh fetch; concatenating them invents a fake jump at the seam.

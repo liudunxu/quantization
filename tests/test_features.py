@@ -266,13 +266,14 @@ class TestProviderSpecificCalls(unittest.TestCase):
         ticker.assert_called_once_with("600000.SS")
         self.assertTrue(out.empty)
 
-    def test_hk_stock_does_not_call_a_share_dividend_api(self):
+    def test_non_stock_does_not_call_a_share_dividend_api(self):
         from src.features.company_events import CompanyEventsFeatures
         events = CompanyEventsFeatures()
         with mock.patch.object(events, "_get_akshare") as akshare:
-            out = events._get_dividend_data("0700.HK")
+            for code in ("000001.SH", "399001.SZ", "510300.SH", "159915.SZ", "0700.HK"):
+                with self.subTest(code=code):
+                    self.assertTrue(events._get_dividend_data(code).empty)
         akshare.assert_not_called()
-        self.assertTrue(out.empty)
 
 
 class TestFeatureTypes(unittest.TestCase):

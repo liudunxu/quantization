@@ -72,7 +72,8 @@ python scripts/build_report.py signals.json site/ market_regime.json
 `.github/workflows/daily-signals.yml` 每个交易日北京时间 06:30 自动：
 扫描 watchlist（4 并发）→ 算市场状态 → 生成静态页 → 发布到 Pages。
 扫描负责一次行情补全/收盘验证，并先刷新 3 只放量覆盖 ETF；后续市场状态、台账与复盘设置 `SUPABASE_ONLY=1`，
-只读已验证的 Supabase bar，避免每个步骤重复访问行情 API。补数步骤仍会联网。
+只读已验证的 Supabase bar，避免每个步骤重复访问行情 API。`SUPABASE_AS_OF_{A_SHARE,HK,US}`
+按市场固定为信号中最常见的预测日期，后续步骤即使跨收盘也不会接纳新 bar。补数步骤仍会联网。
 
 - 手动触发：`gh workflow run daily-signals.yml`
 - 页面顶部：**Watchlist 篮子状态 + 研究建议仓位**（默认覆盖完整 watchlist，展示实际/期望成分数与数据日期；历史收盘到收盘研究，非可成交业绩）
@@ -83,8 +84,9 @@ python scripts/build_report.py signals.json site/ market_regime.json
 - **信号台账 + 实时/回放分列统计**：每日发出的观点写入 Supabase `opinions` 表（不可变、按
   `(日期, 代码, 指标)` 去重），按 指标 × 1/5/10 日 后验命中率，样本 ≥30 才公布；
   `live_indicators` 单独汇总真实发出的观点，页面命中率与重要程度只采用这一口径；
-  `indicators` 为兼容旧调用保留实时+回放混合统计。历史重放的意见标记 `source=replay`，
-  不代表当日真实发过的观点。
+  每日任务使用 `stats --live-only`，输出 `scope="live"`，不加载或重算 replay，此时 `indicators`
+  与 `live_indicators` 相同。手动运行不带该参数的 `stats` 仍会生成实时+回放的完整研究统计；
+  历史回放标记 `source=replay`，不代表当日真实发过的观点。
 - **昨日复盘 + 可执行模拟**：同一趟开盘前运行，先按原收盘到收盘口径评分并披露
   `emitted/scored/missing` 覆盖率；再对实时 UP 观点做次日开盘入场模拟，A 股在再下一交易日
   开盘退出（T+1），港/美股在当日收盘退出，扣除 20bp 往返假设成本。DOWN 只表示回避/减仓，

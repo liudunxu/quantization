@@ -49,6 +49,22 @@ class TestStoreFetchPath(unittest.TestCase):
         self.assertEqual(len(out), 4)
         self.assertEqual(str(out["date"].iloc[-1].date()), "2026-12-08")
 
+    def test_supabase_only_pins_market_session_across_close(self):
+        from src.data_providers.fetch_stock_data import StockDataFetcher
+        f = StockDataFetcher(providers=[])
+        stored = _df("2026-12-09", rows=5)
+        with mock.patch.dict("os.environ", {"SUPABASE_ONLY": "1",
+                                            "SUPABASE_AS_OF_A_SHARE": "2026-12-08",
+                                            "SUPABASE_URL": "https://example",
+                                            "SUPABASE_KEY": "key"}), \
+             mock.patch("src.data_providers.supabase_store.get_bars", return_value=stored), \
+             mock.patch("src.data_providers.fetch_stock_data.reference_date",
+                        return_value="2026-12-09"), \
+             mock.patch.object(f, "_fetch_network", side_effect=AssertionError("must not fetch")):
+            out = f.fetch("600887.SH", days=4)
+        self.assertEqual(len(out), 4)
+        self.assertEqual(str(out["date"].iloc[-1].date()), "2026-12-08")
+
     def test_supabase_only_without_credentials_never_falls_back_to_network(self):
         from src.data_providers.fetch_stock_data import StockDataFetcher
         f = StockDataFetcher(providers=[])

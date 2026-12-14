@@ -52,7 +52,10 @@ class CompanyEventsFeatures(BaseFeatureExtractor):
             return self._dividend_cache[code]
 
         empty = pd.DataFrame()
-        if not stock_code.endswith((".SH", ".SZ")):
+        is_index = code.startswith("399") or (stock_code.endswith(".SH") and code.startswith("000"))
+        is_fund = ((stock_code.endswith(".SH") and code.startswith("5"))
+                   or (stock_code.endswith(".SZ") and code.startswith(("15", "16"))))
+        if not stock_code.endswith((".SH", ".SZ")) or is_index or is_fund:
             self._dividend_cache[code] = empty
             return empty
         try:

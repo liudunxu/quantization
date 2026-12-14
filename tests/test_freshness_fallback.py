@@ -139,6 +139,16 @@ class TestFreshnessFallback(unittest.TestCase):
         with mock.patch("scripts.predict.reference_date", return_value="2026-12-08"):
             self.assertEqual(_expected_latest_bar("600887.SH"), pd.Timestamp("2026-12-08"))
 
+    def test_adequate_store_tail_does_not_reuse_full_min_rows(self):
+        f = StockDataFetcher(providers=[])
+        stored = _df("2026-12-08", rows=350)
+        with mock.patch("src.data_providers.supabase_store.get_bars", return_value=stored), \
+             mock.patch("src.data_providers.supabase_store.upsert_bars"), \
+             mock.patch.object(f, "_fetch_network", return_value=stored.tail(1)) as network:
+            out = f._fetch_with_store("510300.SH", 1200, None, "2026-12-08", 300)
+        self.assertEqual(network.call_args.args[4], 1)
+        self.assertEqual(len(out), 350)
+
     def test_reference_before_close_is_previous_session(self):
         from datetime import datetime, timedelta, timezone
         cst = timezone(timedelta(hours=8))

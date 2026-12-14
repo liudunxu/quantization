@@ -12,6 +12,7 @@ Commands:
     backfill --days 250 --max-stocks 60      seed history by replaying the rules
              --market hk --purge                re-do one market's replay rows
     stats    --out signal_stats.json         evaluate completed windows, aggregate
+             --live-only                      daily fast path: live rows only
     migrate  --source live                    re-seed Supabase from a local JSONL
 
 A rule's replayed output is deterministic research, not proof of what was
@@ -65,22 +66,26 @@ def _read_file(path=LEDGER):
     return out
 
 
-def load_opinions(path=LEDGER, indicator=None):
-    """All opinions, optionally narrowed to one indicator.
+def load_opinions(path=LEDGER, indicator=None, source=None):
+    """All opinions, optionally narrowed to one indicator and source.
 
     The Supabase backend filters server-side: the table holds 100k+ rows and
-    review.py only needs the `_trend` rows.
+    review.py only needs the `_trend` rows; daily stats only need live rows.
     """
     if _use_supabase():
         from src.data_providers.supabase_store import get_rows
         q = "?order=date.asc"
         if indicator:
             q += f"&indicator=eq.{indicator}"
+        if source:
+            q += f"&source=eq.{source}"
         return get_rows("opinions", q)
     out = _read_file(path)
-    if indicator is None:
-        return out
-    return [o for o in out if o.get("indicator") == indicator]
+    if indicator is not None:
+        out = [o for o in out if o.get("indicator") == indicator]
+    if source is not None:
+        out = [o for o in out if (o.get("source") or "unknown") == source]
+    return out
 
 
 def _new_records(records, path=LEDGER):
@@ -270,7 +275,8 @@ def cmd_migrate(args):
 
 
 def cmd_stats(args):
-    opinions = load_opinions()
+    live_only = getattr(args, "live_only", False)
+    opinions = load_opinions(source="live") if live_only else load_opinions()
     if not opinions:
         print("ledger empty; run record/backfill first", file=sys.stderr)
         Path(args.out).write_text(json.dumps({"indicators": {}}, ensure_ascii=False),
@@ -287,8 +293,11 @@ def cmd_stats(args):
         except Exception as e:
             print(f"  skip {c}: {str(e)[:60]}", file=sys.stderr)
     stats = aggregate(evaluate(opinions, closes))
-    live_opinions = [o for o in opinions if (o.get("source") or "unknown") == "live"]
-    live_stats = aggregate(evaluate(live_opinions, closes))
+    if live_only:
+        live_stats = stats
+    else:
+        live_opinions = [o for o in opinions if (o.get("source") or "unknown") == "live"]
+        live_stats = aggregate(evaluate(live_opinions, closes))
     cst = timezone(timedelta(hours=8))
     # Replayed opinions are recomputed from today's data, not what was emitted
     # live that day — publish the split so the page can say so.
@@ -299,6 +308,7 @@ def cmd_stats(args):
     Path(args.out).write_text(json.dumps({
         "generated": datetime.now(cst).strftime("%Y-%m-%d %H:%M"),
         "min_samples": MIN_SAMPLES, "horizons": list(HORIZONS),
+        "scope": "live" if live_only else "all",
         "opinions": len(opinions), "sources": sources, "indicators": stats,
         "live_indicators": live_stats,
     }, ensure_ascii=False), encoding="utf-8")
@@ -319,6 +329,8 @@ def main():
     p = sub.add_parser("stats")
     p.add_argument("--out", required=True)
     p.add_argument("--days", type=int, default=400)
+    p.add_argument("--live-only", action="store_true",
+                   help="skip replay rows; daily reports use this faster live-only scope")
     p = sub.add_parser("migrate")
     p.add_argument("--source", choices=("live", "replay", "all"), default="live")
     p.add_argument("--path", default=str(LEDGER))

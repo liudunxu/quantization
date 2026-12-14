@@ -86,7 +86,26 @@ jobs:
         run: python scripts/etf_volume.py --out etf_volume.json
         continue-on-error: true
       - name: Downstream reads validated Supabase bars only
-        run: echo "SUPABASE_ONLY=1" >> "$GITHUB_ENV"
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from collections import Counter
+
+          with open("signals.json", encoding="utf-8") as f:
+              rows = json.load(f)
+          if isinstance(rows, dict):
+              rows = rows.get("results", [])
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write("SUPABASE_ONLY=1\n")
+              for market in ("a_share", "hk", "us"):
+                  dates = [r["prediction_date"] for r in rows
+                           if r.get("market") == market and r.get("prediction_date")]
+                  if dates:
+                      counts = Counter(dates)
+                      session = min(counts, key=lambda date: (-counts[date], date))
+                      env.write(f"SUPABASE_AS_OF_{market.upper()}={session}\n")
+          PY
       - name: Market regime (basket trend -> suggested exposure)
         run: python scripts/market_regime.py --out market_regime.json
         continue-on-error: true
@@ -110,7 +129,7 @@ jobs:
       - name: Signal ledger (record opinions + measured hit rates)
         run: |
           python scripts/signal_ledger.py record --signals signals.json
-          python scripts/signal_ledger.py stats --out signal_stats.json
+          python scripts/signal_ledger.py stats --live-only --out signal_stats.json
         continue-on-error: true
       # Same pre-open run reviews yesterday: by now yesterday's close is final.
       - name: Review yesterday's calls

@@ -216,6 +216,10 @@ def regime_card(payload):
 
 def ledger_note(signal_stats):
     """Where the measured hit rates come from: live opinions vs replayed history."""
+    if (signal_stats or {}).get("scope") == "live":
+        live = (signal_stats.get("sources") or {}).get("live", 0)
+        return ("<div class='legend'>本次只统计实时发出的观点 "
+                f"{live} 条；历史回放不参与每日更新，可用手动完整统计重新计算。</div>")
     src = (signal_stats or {}).get("sources") or {}
     live, replay = src.get("live", 0), src.get("replay", 0)
     if not (live or replay):

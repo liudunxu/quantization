@@ -107,6 +107,11 @@ class TestReportHitRate(unittest.TestCase):
         stats = {"indicators": {"ma": {"h1": {"n": 1000, "hit_rate": 0.58}}}}
         self.assertEqual(hit_rate_str(stats, "ma"), "")
         self.assertEqual(importance_tier(stats, "ma", 3), (3, False))
+    def test_live_only_note_does_not_imply_replay_is_empty(self):
+        from scripts.build_report import ledger_note
+        note = ledger_note({"scope": "live", "sources": {"live": 2}})
+        self.assertIn("只统计实时", note)
+        self.assertIn("回放不参与每日更新", note)
 
 
 class TestImportanceTier(unittest.TestCase):
@@ -196,6 +201,25 @@ class TestReview(unittest.TestCase):
     def test_no_calls_returns_none(self):
         from scripts.review import build_review
         self.assertIsNone(build_review([], {}))
+class TestLiveOnlyStats(unittest.TestCase):
+    def test_daily_live_only_stats_do_not_load_or_score_replay(self):
+        from scripts import signal_ledger as sl
+        dates = pd.bdate_range("2026-01-01", periods=3)
+        live = {"date": dates[0].strftime("%Y-%m-%d"), "code": "X",
+                "indicator": "ma", "direction": 1, "source": "live"}
+        bars = pd.DataFrame({"date": dates, "close": [100.0, 110.0, 120.0]})
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(sl, "load_opinions", return_value=[live]) as load, \
+             mock.patch.object(sl, "fetch_stock_data", return_value=bars):
+            out = Path(tmp) / "stats.json"
+            sl.cmd_stats(argparse.Namespace(out=str(out), days=400, live_only=True))
+            payload = json.loads(out.read_text(encoding="utf-8"))
+        load.assert_called_once_with(source="live")
+        self.assertEqual(payload["scope"], "live")
+        self.assertEqual(payload["opinions"], 1)
+        self.assertEqual(payload["sources"], {"live": 1})
+        self.assertEqual(payload["indicators"]["ma"]["h1"]["n"], 1)
+        self.assertEqual(payload["live_indicators"], payload["indicators"])
 
 
 class TestMigrate(unittest.TestCase):
@@ -295,6 +319,12 @@ class TestSupabaseBackend(unittest.TestCase):
             self.assertEqual(sl.append_opinions([rec]), 0)  # deduped against stored
             self.assertEqual(sl.append_opinions([dict(rec, indicator="rsi")]), 1)
             self.assertTrue(up.called)
+    def test_live_only_load_filters_on_the_server(self):
+        from scripts import signal_ledger as sl
+        with mock.patch.object(sl, "_use_supabase", return_value=True), \
+             mock.patch("src.data_providers.supabase_store.get_rows", return_value=[]) as rows:
+            self.assertEqual(sl.load_opinions(source="live"), [])
+        self.assertEqual(rows.call_args.args[1], "?order=date.asc&source=eq.live")
 
 
 if __name__ == "__main__":
