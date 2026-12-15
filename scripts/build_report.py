@@ -368,7 +368,9 @@ def hit_rate_str(signal_stats, key):
     edge = h1.get("edge_vs_best_baseline")
     suffix = (f"，最好恒定向基准 {baseline:.0%}，差 {edge:+.1%}"
               if baseline is not None and edge is not None else "")
-    return f"<div class='why'>实时记录 1 日命中率 {rate:.0%}（n={n}）{suffix}</div>"
+    ci = h1.get("hit_rate_ci95")
+    ci_text = f"，95%CI {ci[0]:.0%}–{ci[1]:.0%}" if ci else ""
+    return f"<div class='why'>实时记录 1 日命中率 {rate:.0%}（n={n}{ci_text}）{suffix}</div>"
 
 
 def calendar_card(payload):

@@ -148,6 +148,19 @@ def opinions_from_signals(rows):
     return out
 
 
+def _wilson_ci(hits, n):
+    """95% Wilson score interval for a binomial hit rate."""
+    if not n:
+        return None
+    z = 1.959963984540054
+    z2 = z * z
+    p = hits / n
+    denom = 1 + z2 / n
+    center = (p + z2 / (2 * n)) / denom
+    half = z * ((p * (1 - p) / n + z2 / (4 * n * n)) ** 0.5) / denom
+    return [round(max(0.0, center - half), 4), round(min(1.0, center + half), 4)]
+
+
 def aggregate(records, min_samples=MIN_SAMPLES):
     """records: iterable of (indicator, horizon, direction, forward_return)."""
     buckets = {}
@@ -176,6 +189,7 @@ def aggregate(records, min_samples=MIN_SAMPLES):
         entry[f"h{h}"] = {
             "n": b["n"],
             "hit_rate": hit_rate,
+            "hit_rate_ci95": _wilson_ci(b["hit"], b["n"]) if enough else None,
             "baseline_up": baseline_up,
             "baseline_down": baseline_down,
             "best_baseline": best_baseline,

@@ -30,6 +30,15 @@ class TestAggregate(unittest.TestCase):
         recs = [("ma", 5, 1, 0.02)] * 20 + [("ma", 5, 1, -0.02)] * 10
         self.assertEqual(aggregate(recs)["ma"]["h5"]["hit_rate"], round(20 / 30, 4))
 
+    def test_hit_rate_includes_wilson_interval(self):
+        recs = [("ma", 1, 1, 0.02)] * 50 + [("ma", 1, 1, -0.02)] * 50
+        entry = aggregate(recs)["ma"]["h1"]
+        self.assertEqual(entry["hit_rate"], 0.5)
+        self.assertAlmostEqual(entry["hit_rate_ci95"][0], 0.404, places=3)
+        self.assertAlmostEqual(entry["hit_rate_ci95"][1], 0.596, places=3)
+        recs = [("rsi", 1, 1, 0.02)] * 29
+        self.assertIsNone(aggregate(recs)["rsi"]["h1"]["hit_rate_ci95"])
+
     def test_rate_hidden_below_min_samples(self):
         recs = [("rsi", 5, 1, 0.02)] * 29
         entry = aggregate(recs)["rsi"]["h5"]
@@ -118,6 +127,14 @@ class TestReportHitRate(unittest.TestCase):
         note = ledger_note({"scope": "live", "sources": {"live": 2}})
         self.assertIn("只统计实时", note)
         self.assertIn("回放不参与每日更新", note)
+    def test_hit_rate_string_shows_confidence_interval(self):
+        from scripts.build_report import hit_rate_str
+        stats = {"live_indicators": {"ma": {"h1": {
+            "n": 100, "hit_rate": 0.58, "hit_rate_ci95": [0.5, 0.65],
+        }}}}
+        text = hit_rate_str(stats, "ma")
+        self.assertIn("95%CI", text)
+        self.assertIn("50%–65%", text)
 
 
 class TestImportanceTier(unittest.TestCase):

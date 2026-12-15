@@ -165,7 +165,8 @@ flowchart LR
   评分要求信号日存在**精确日期**的 bar，不再向前填充到上一根。命中率是派生量，每次从台账 + 价格重算：
   方向一致且收益非零才算 hit，零收益算 miss；按 指标 × 期限（1/5/10 日）分桶，
   **样本 ≥30 才公布命中率**，否则只给计数。每个桶同时给出同窗口 `baseline_up/baseline_down`、
-  `best_baseline` 与 `edge_vs_best_baseline`，避免把市场漂移误认为选股能力。`live_indicators` 只汇总实时观点；页面命中率与
+  `best_baseline` 与 `edge_vs_best_baseline`，避免把市场漂移误认为选股能力。命中率附 95% Wilson 区间
+  （`hit_rate_ci95`），小样本的不确定性直接展示，不再只看单点百分比。`live_indicators` 只汇总实时观点；页面命中率与
   重要程度只采用这一口径。每日工作流使用 `stats --live-only`，在 Supabase 服务端过滤 `source=live`，
   不下载或评分 replay，输出 `scope="live"`，此时 `indicators` 与 `live_indicators` 相同。
   手动运行不带该参数的 `stats` 仍保留实时+回放完整统计（`scope="all"`）。
