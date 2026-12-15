@@ -53,6 +53,16 @@ uv run python scripts/predict.py --serve
 - **内存**：512MB，建议只用快速模式；完整训练可能 OOM。
 - **磁盘**：无持久化，重启后模型/缓存丢失（快速模式首次预测会稍慢）。
 
+## 每日报告看门狗（防止 GitHub cron 漏触发）
+
+GitHub 的 `schedule` 可能延迟或静默漏跑。Render 应用内置了备用触发器：每个工作日
+北京时间 06:40 检查今日报告，缺失时调用 `daily-signals.yml` 的 dispatch API。
+
+1. 在 GitHub 创建 fine-grained PAT，仅授予本仓库 **Actions: write**，不要提交到代码库。
+2. Render 服务 → **Environment** → 添加 `GITHUB_TOKEN=<该 PAT>`，然后重启服务。
+3. 用 `curl https://quantization.onrender.com/health` 检查，确认返回
+   `"watchdog_armed": true`；未配置时为 `false`，备用触发器不会运行。
+
 ## 安全
 
 - 页面本身公开；设置环境变量 `INTERNAL_API_SECRET` 后，所有预测 API 需要

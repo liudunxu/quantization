@@ -887,7 +887,12 @@ def start_server(host: str = "127.0.0.1", port: int = 8000):
 
     @app.get("/health")
     async def health():
-        return {"status": "ok", "service": "stock-prediction-api", "version": "2.0.0"}
+        return {
+            "status": "ok",
+            "service": "stock-prediction-api",
+            "version": "2.0.0",
+            "watchdog_armed": bool(os.environ.get("GITHUB_TOKEN")),
+        }
 
     @app.get("/watchlist")
     async def watchlist():
