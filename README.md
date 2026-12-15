@@ -1,5 +1,7 @@
 # Quantization — 股票趋势研究与组合风控（A股 / 港股 / 美股）
 
+[![CI](https://github.com/liudunxu/quantization/actions/workflows/ci.yml/badge.svg)](https://github.com/liudunxu/quantization/actions/workflows/ci.yml)
+
 把每日行情变成**可验证、可复盘、可停止**的研究信号：固定 MA50 基线、宽基 ETF 篮子、次日开盘执行回溯、成本压力测试、实时/回放分离统计和前向样本门槛。**没有正期望证据时宁可空仓，不硬造交易。**
 
 | 页面 | 地址 | 内容 |

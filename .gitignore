@@ -33,6 +33,11 @@ env/
 *.swo
 *~
 
+# Secrets (copy .env.example -> .env)
+.env
+.env.*
+!.env.example
+
 # Data and cache
 cache/
 data/

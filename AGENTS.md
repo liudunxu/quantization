@@ -60,6 +60,16 @@ python scripts/predict.py --stock 000001.SZ          # 单股冒烟
 python scripts/scan.py --top 5                       # 扫描冒烟
 ```
 
+## Sync Rules（防文档漂移，AI/人都要遵守）
+- 改交易/信号逻辑 → 同步 `docs/TRADING_LOGIC.md` 与 README「当前结论」。
+- 新增/修改环境变量 → 同步 `.env.example`。
+- 增删模块或目录职责变化 → 同步本文件的 File Organization / Important Files。
+- 密钥只进 `.env`（已 gitignore），禁止写进代码、`configs/` 或日志。
+
+## Definition of Done
+- CI 绿（ruff + pytest）才算完成；本地等价命令见 Testing。
+- 行为变更必须在 PR 描述里说明口径变化，不只写"优化"。
+
 ## Git Workflow
 提交格式：`feat:` / `fix:` / `docs:` / `refactor:` / `test:` / `chore:`
 提交前：跑测试 + ruff。推送用 SSH（`git push git@github.com:liudunxu/quantization.git main`，
