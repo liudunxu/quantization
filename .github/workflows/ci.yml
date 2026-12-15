@@ -1,0 +1,20 @@
+name: CI
+
+# 与 AGENTS.md 的提交前检查一致：ruff + 离线测试。测试不需要任何密钥。
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --extra dev
+      - run: uv run --no-sync python -m ruff check src/ scripts/ tests/
+      - run: uv run --no-sync python -m pytest tests/ -q
