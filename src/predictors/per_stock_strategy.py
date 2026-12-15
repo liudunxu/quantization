@@ -1,8 +1,10 @@
-"""Per-stock rule selection for A-shares (walk-forward, with MA50 fallback).
+"""Research-only per-stock rule selection and walk-forward evaluation.
 
-Measured: picking each stock's best 1-day rule on the first 60% of its history
-beats a uniform MA50 call by ~1-1.5pp on the held-out window, in both halves.
-For HK it is NOT stable, so HK keeps the MA50 baseline.
+An earlier small study suggested best-of-seven selection beat fixed MA50 by
+~1-1.5pp. A full prefix walk-forward on the current A-share watchlist
+(2026-12-15) contradicted that: 50.81% selected vs 50.91% fixed MA50, with lower
+signed return. Production therefore uses fixed MA50; this module remains only
+for research and regression checks.
 """
 
 import numpy as np
@@ -69,3 +71,69 @@ def select_rule(df, min_samples=MIN_SAMPLES):
     sig = pd.Series(rules[best], index=s.index)
     latest = sig.iloc[-1]
     return best, (int(latest) if pd.notna(latest) else 0), best_acc
+
+
+def walk_forward_records(df, min_samples=100):
+    """Yield out-of-sample direction records using only each day's prefix.
+
+    This evaluates the exact production hybrid: selected rule, MA50 fallback
+    when no rule can be selected, and abstention when the selected rule is flat.
+    """
+    close = df["close"].astype(float)
+    ma50 = close.rolling(50).mean()
+    code = str(df["stock_code"].iloc[0]) if "stock_code" in df else ""
+    for i in range(min_samples, len(df) - 1):
+        if pd.isna(ma50.iloc[i]) or close.iloc[i] == 0:
+            continue
+        ret = float(close.iloc[i + 1] / close.iloc[i] - 1)
+        if not np.isfinite(ret) or ret == 0:
+            continue
+        rule, direction, _ = select_rule(df.iloc[:i + 1])
+        ma50_direction = 1 if close.iloc[i] > ma50.iloc[i] else -1
+        if direction is None:
+            rule, direction = "fallback_ma50", ma50_direction
+        yield {
+            "date": pd.Timestamp(df["date"].iloc[i]).strftime("%Y-%m-%d") if "date" in df else str(i),
+            "code": code,
+            "rule": rule or "ma50",
+            "return": ret,
+            "direction": direction,
+            "ma50_direction": ma50_direction,
+        }
+
+
+def compare_walk_forward(records):
+    """Compare the exact hybrid with fixed MA50 and constant-direction baselines."""
+    rows = list(records)
+    abstain = sum(r["direction"] == 0 for r in rows)
+    rows = [r for r in rows if r["direction"] != 0]
+    if not rows:
+        return None
+
+    def summarize(key):
+        n = len(rows)
+        hits = sum((r["return"] > 0) == (r[key] > 0) for r in rows)
+        up = sum(r["return"] > 0 for r in rows)
+        down = n - up
+        best = max(up / n, down / n)
+        hit_rate = hits / n
+        return {
+            "n": n,
+            "hit_rate": round(hit_rate, 4),
+            "best_baseline": round(best, 4),
+            "edge_vs_best_baseline": round(hit_rate - best, 4),
+            "mean_signed_return": round(
+                sum(r["return"] if r[key] > 0 else -r["return"] for r in rows) / n, 6
+            ),
+        }
+
+    selected = summarize("direction")
+    fixed = summarize("ma50_direction")
+    return {
+        "selected": selected,
+        "fixed_ma50": fixed,
+        "edge_vs_ma50": round(selected["hit_rate"] - fixed["hit_rate"], 4),
+        "abstain": abstain,
+        "rules": {name: sum(r["rule"] == name for r in rows)
+                  for name in sorted({r["rule"] for r in rows})},
+    }

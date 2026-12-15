@@ -80,6 +80,43 @@ class TestReportApi(unittest.TestCase):
         }}}}
         html = build_report.build(rows, "2026-12-14 16:00", "2026-12-15", signal_stats=stats)
         self.assertIn("跑输同期最好恒定方向基线", html)
+    def test_partial_review_marks_report_degraded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "signals.json").write_text(json.dumps([{
+                "stock_code": "0700.HK", "market": "hk", "direction": "UP",
+                "prediction_date": "2026-12-14", "target_date": "2026-12-15",
+            }]), encoding="utf-8")
+            (d / "regime.json").write_text(json.dumps({"markets": {"港股": {
+                "expected": 2, "suggested_exposure": 0.0, "data_date": "2026-12-14",
+            }}}), encoding="utf-8")
+            (d / "commentary.json").write_text("{}", encoding="utf-8")
+            (d / "stats.json").write_text("{}", encoding="utf-8")
+            (d / "review.json").write_text(json.dumps({"review": {
+                "date": "2026-12-14", "n": 1, "hits": 1, "rows": [],
+                "emitted": 2, "scored": 1, "execution": {"n": 1, "sessions": 1,
+                    "mean_gross_return": 0.01, "mean_net_return": 0.008},
+            }}), encoding="utf-8")
+            out = d / "site"
+            with mock.patch.object(sys, "argv", ["build_report.py", str(d / "signals.json"), str(out),
+                                                 str(d / "regime.json"), str(d / "commentary.json"),
+                                                 str(d / "stats.json"), str(d / "review.json")]):
+                build_report.main()
+            data = json.loads((out / "api.json").read_text(encoding="utf-8"))
+            html = (out / "index.html").read_text(encoding="utf-8")
+            self.assertEqual(data["status"], "degraded")
+            self.assertEqual(data["coverage"]["review_coverage"], 0.5)
+            self.assertIn("数据不完整", html)
+            self.assertIn("空仓观察", html)
+
+    def test_details_and_ai_commentary_start_collapsed(self):
+        rows = [{"stock_code": "X", "direction": "UP", "trend_gap": 0.1,
+                 "bullish_details": [{"text": "均线多头", "key": "ma", "importance": 3}]}]
+        html = build_report.build(rows, "2026-12-14 16:00", "2026-12-15",
+                                  commentary={"text": "test", "model": "m"})
+        self.assertIn("<details><summary>均线多头</summary>", html)
+        self.assertIn("AI 市场点评（可选）", html)
+        self.assertIn("<details class='card'", html)
 
 
 class TestStaleAnchor(unittest.TestCase):

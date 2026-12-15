@@ -125,7 +125,7 @@
 <div class="container">
   <header>
     <h1>📈 股票预测系统</h1>
-    <span class="sub">趋势信号（价格 vs MA50）+ 逐股规则 · A股 / 港股 / 美股 · 基于最新收盘研究目标日收盘到收盘方向；次日开盘入场无法获得已发生的跳空，A股新买入受 T+1 限制 · 未证明扣费后正收益，不构成投资建议</span>
+    <span class="sub">趋势信号（价格 vs MA50）+ 统一趋势基线 · A股 / 港股 / 美股 · 基于最新收盘研究目标日收盘到收盘方向；次日开盘入场无法获得已发生的跳空，A股新买入受 T+1 限制 · 未证明扣费后正收益，不构成投资建议</span>
   </header>
 
   <div id="regime-banner"></div>
@@ -181,7 +181,7 @@
             <th data-sort="stock_code">代码</th>
             <th data-sort="stock_name">名称</th>
             <th data-sort="direction">方向</th>
-            <th data-sort="confidence">趋势强度（非概率） ↓</th>
+            <th data-sort="trend_gap">MA50偏离（非概率） ↓</th>
             <th data-sort="current_price">现价</th>
             <th data-sort="target_date">预测日</th>
           </tr>
@@ -204,7 +204,7 @@ let PRESETS = [
 ];
 let WATCHLIST = [];
 let batchRows = [];
-let sortKey = "confidence", sortDesc = true;
+let sortKey = "trend_gap", sortDesc = true;
 
 function renderChips() {
   const box = $("#chips");
@@ -336,10 +336,9 @@ function renderResult(r) {
         <b style="color:var(--text)">${r.target_date || "-"}</b>（${r.horizon_days || 1} 个交易日）的收盘到收盘方向；这是研究口径，不是次日开盘可获得的收益。
       </div>
       <div style="margin-top:10px">
-        <span style="color:var(--muted);font-size:13px">趋势强度（非概率）</span>
-        <span style="font-size:20px;font-weight:700;margin-left:8px">${fmtPct(r.confidence)}</span>
-        <div class="conf-bar"><div class="conf-fill" style="width:${(r.confidence||0)*100}%"></div></div>
-        <div class="why" style="margin:8px 0 0">单股方向尚未证明扣费后具有正收益；ML 模型已从方向路径移除（历史实测约 50%，≈抛硬币）；「趋势强度」是价格偏离自身 MA50 的幅度，<b>不是上涨概率</b>，信号一致或高置信筛选也未能稳定提高命中率。历史命中率不等于可执行收益。</div>
+        <span style="color:var(--muted);font-size:13px">MA50偏离（非概率）</span>
+        <span style="font-size:20px;font-weight:700;margin-left:8px">${r.trend_gap != null ? (r.trend_gap >= 0 ? "+" : "") + (r.trend_gap*100).toFixed(1) + "%" : "-"}</span>
+        <div class="why" style="margin:8px 0 0">单股方向尚未证明扣费后具有正收益；ML 模型已从方向路径移除（历史实测约 50%，≈抛硬币）；这里显示价格相对 MA50 的实际偏离，<b>不是上涨概率</b>，也不用于给方向打分。</div>
       </div>
       <div class="grid">
         <div class="kv"><div class="k">现价</div><div class="v">${r.current_price != null ? Number(r.current_price).toFixed(2) : "-"}</div></div>
@@ -434,7 +433,7 @@ function renderBatch() {
   });
   // header sort feedback (arrows) so clicking is visibly responsive
   const labels = {stock_code:"代码", stock_name:"名称", direction:"方向",
-                  confidence:"趋势强度（非概率）", current_price:"现价", target_date:"预测日"};
+                  trend_gap:"MA50偏离（非概率）", current_price:"现价", target_date:"预测日"};
   document.querySelectorAll("#batch-table th").forEach(th => {
     const key = th.dataset.sort;
     if (!key) return;
@@ -445,7 +444,7 @@ function renderBatch() {
       <td>${r.stock_code || ""}</td>
       <td>${r.stock_name || ""}</td>
       <td class="${r.failed ? "dir-NEUTRAL" : dirClass(r.direction)}">${r.failed ? "失败" : dirText(r.direction)}</td>
-      <td>${r.confidence >= 0 ? fmtPct(r.confidence) : "-"}</td>
+      <td>${r.trend_gap != null ? (r.trend_gap >= 0 ? "+" : "") + (r.trend_gap*100).toFixed(1) + "%" : "-"}</td>
       <td>${r.current_price != null ? Number(r.current_price).toFixed(2) : "-"}</td>
       <td>${r.target_date || "-"}</td>
     </tr>`).join("");

@@ -93,7 +93,9 @@ TEMPLATE = """<!DOCTYPE html>
     <a class="active" href="./">每日信号</a>
     <a href="https://quantization.onrender.com/">交互应用 · 单股预测 / 批量扫描</a>
   </nav>
+  {action}
   {regime}
+  {review}
   {commentary}
   <div class="card">
     {table}
@@ -101,7 +103,6 @@ TEMPLATE = """<!DOCTYPE html>
   {hk_gap}
   {etf_volume}
   {calendar}
-  {review}
   <footer>由 GitHub Actions 每日自动生成 · 点击表头排序 · 单股查询见上方「交互应用」 · <a href="api.json">JSON API</a></footer>
 </div>
 <script>
@@ -176,6 +177,55 @@ DIR_RANK = {"UP": 2, "NEUTRAL": 1, "DOWN": 0}  # sort order for the 方向 colum
 def dir_text(d):
     return {"UP": "看涨", "DOWN": "看跌", "NEUTRAL": "中性"}.get(
         (d or "NEUTRAL").upper(), d or "-"
+    )
+
+
+def _coverage(rows, regime, review):
+    markets = (regime or {}).get("markets") or {}
+    expected = sum(int(m.get("expected", m.get("n", 0)) or 0) for m in markets.values())
+    r = (review or {}).get("review") or {}
+    emitted = int(r.get("emitted", 0) or 0)
+    scored = int(r.get("scored", r.get("n", 0)) or 0)
+    ratio = scored / emitted if emitted else None
+    degraded = ((expected and len(rows) < expected)
+                or (ratio is not None and ratio < 0.8))
+    return {
+        "expected": expected,
+        "results": len(rows),
+        "review_emitted": emitted,
+        "review_scored": scored,
+        "review_coverage": round(ratio, 4) if ratio is not None else None,
+        "degraded": bool(degraded),
+    }
+
+
+def action_summary(regime, review, coverage):
+    markets = (regime or {}).get("markets") or {}
+    research = (regime or {}).get("research_baskets") or {}
+    exposures = [(name, float(m.get("suggested_exposure") or 0))
+                 for name, m in list(markets.items()) + list(research.items())]
+    all_zero = all(x == 0 for _, x in exposures)
+    r = (review or {}).get("review") or {}
+    execution = r.get("execution") or {}
+    n = execution.get("n", 0)
+    sessions = execution.get("sessions", 0)
+    gate = execution.get("research_gate_pass")
+    gate_text = ("研究门槛通过，仍需模拟验证" if gate else
+                 f"前向研究门槛未通过（{n} 笔 / {sessions} 个信号日）")
+    exposure_text = " · ".join(f"{name} {x:.0%}" for name, x in exposures) or "数据不足"
+    title = "空仓观察" if all_zero else "研究仓位（非自动实盘）"
+    status = "数据不完整" if coverage.get("degraded") else "研究模式"
+    emitted = coverage.get("review_emitted", 0)
+    scored = coverage.get("review_scored", 0)
+    coverage_text = f"复盘覆盖 {scored}/{emitted}" if emitted else "暂无复盘覆盖"
+    data_dates = sorted({m.get("data_date") for m in markets.values() if m.get("data_date")})
+    date_text = " / ".join(data_dates) if data_dates else "-"
+    return (
+        "<div class='card' style='margin-bottom:16px;border-color:var(--accent)'>"
+        f"<div style='font-size:20px;font-weight:700;margin-bottom:8px'>今日结论：{title}</div>"
+        f"<div style='font-size:14px;line-height:1.8'>{exposure_text}<br>{gate_text}<br>"
+        f"{status} · {coverage_text} · 数据日期 {date_text}</div>"
+        "<div class='why'>没有正期望证据时少交易；研究仓位只用于模拟，不自动下单。</div></div>"
     )
 
 
@@ -500,10 +550,9 @@ def commentary_card(c):
     model = html.escape(str(c.get("model", "")))
     text = html.escape(str(c["text"])).replace("\n", "<br>")
     return (
-        "<div class='card' style='margin-bottom:16px'>"
-        "<div style='font-size:13px;color:var(--muted);margin-bottom:8px'>"
-        f"AI 市场点评 · 模型 {model} · AI 生成，仅供阅读，不构成投资建议</div>"
-        f"<div style='font-size:14px;line-height:1.7'>{text}</div></div>"
+        "<details class='card' style='margin-bottom:16px'>"
+        f"<summary style='font-size:13px;color:var(--muted)'>AI 市场点评（可选） · 模型 {model} · AI 生成，仅供阅读</summary>"
+        f"<div style='font-size:14px;line-height:1.7;margin-top:10px'>{text}</div></details>"
     )
 
 
@@ -542,6 +591,8 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                         f"<div class='why'>{f.get('why', '')}</div></div>"
                     )
                 factors = "".join(parts)
+                summary = html.escape(det[0].get("text", "技术原因"))
+                factors = f"<details><summary>{summary}</summary>{factors}</details>"
             else:
                 factors = ("；".join((r.get("bullish_factors") or [])[:2]) if d == "UP"
                            else "；".join((r.get("bearish_factors") or [])[:2]) if d == "DOWN"
@@ -582,8 +633,8 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             "<span class='imp imp1'>低</span>&lt;50%　"
             "（样本 ≥30 时按实时记录分档；不足则标「启发式」，按 趋势/确认/震荡 分类；"
             "n=30 时 1 个样本即可翻转分档，仅供参考）</div>"
-            "<div class='legend'>个股方向：A股取该股历史命中最高的规则（MA20/MA50/20日动量/RSI/MACD/布林/ATR 之一，"
-            "显示在方向下方），港股/美股用<b>价格 vs MA50</b>；当前未证明扣费后具有正收益，实时统计以复盘和 signal_stats 为准。"
+            "<div class='legend'>个股方向：统一使用<b>价格 vs 自身 MA50</b>。2026-12-15 全量 walk-forward 显示，"
+            "A 股每股历史最佳规则反而低 0.10 个百分点，已改为固定 MA50 基线；当前未证明扣费后具有正收益。"
             "<b>ML 模型已从方向路径移除</b>（实测约 50%，≈抛硬币），信号一致或高置信筛选也未能稳定提高命中率。"
             "请勿把任何「置信度/趋势强度」当作上涨概率。</div>"
             f"{ledger_note(signal_stats)}{trend_baseline_warning(signal_stats)}"
@@ -596,9 +647,11 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             "<th>主要因素</th>"
             "</tr></thead><tbody>" + "".join(body) + "</tbody></table>"
         )
+    coverage = _coverage(rows, regime, review)
     return TEMPLATE.format(date=generated[:10], generated=generated,
                            target=target or "-", table=table,
                            reference=reference or "-",
+                           action=action_summary(regime, review, coverage),
                            regime=regime_card(regime),
                            commentary=commentary_card(commentary),
                            review=review_card(review),
@@ -667,6 +720,7 @@ def main():
             calendar = json.loads(Path(sys.argv[9]).read_text(encoding="utf-8"))
         except Exception as e:
             print(f"warning: could not read calendar ({e})", file=sys.stderr)
+    coverage = _coverage(rows, regime, review)
     (out_dir / "index.html").write_text(
         build(rows, generated, target, regime, commentary, signal_stats, review,
               hk_gap, etf_volume, reference, calendar, scan_failed=not scan_ok),
@@ -681,7 +735,9 @@ def main():
         json.dumps({"generated": generated, "target": target,
                     "data_date": reference,
                     "status": ("scan_failed" if not scan_ok
-                               else "no_signals" if not rows else "ok"),
+                               else "no_signals" if not rows
+                               else "degraded" if coverage["degraded"] else "ok"),
+                    "coverage": coverage,
                     "regime": regime, "commentary": commentary,
                     "signal_stats": signal_stats,
                     "review": (review or {}).get("review"),

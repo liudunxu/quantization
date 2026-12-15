@@ -9,7 +9,12 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src.predictors.per_stock_strategy import _rules, select_rule
+from src.predictors.per_stock_strategy import (
+    _rules,
+    compare_walk_forward,
+    select_rule,
+    walk_forward_records,
+)
 
 
 def _df(n=300):
@@ -39,6 +44,22 @@ class TestSelectRule(unittest.TestCase):
         rule, direction, _hit = select_rule(_df(40))
         self.assertIsNone(rule)
         self.assertIsNone(direction)
+class TestWalkForward(unittest.TestCase):
+    def test_compare_has_selected_fixed_and_baseline(self):
+        records = list(walk_forward_records(_df(140)))
+        result = compare_walk_forward(records)
+        self.assertGreater(result["selected"]["n"], 0)
+        self.assertEqual(result["selected"]["n"], result["fixed_ma50"]["n"])
+        self.assertIn("edge_vs_ma50", result)
+        self.assertIn("best_baseline", result["selected"])
+
+    def test_abstain_is_not_counted_as_direction_miss(self):
+        records = [{"date": "2026-01-01", "code": "X", "rule": "rsi_rev",
+                    "return": -0.01, "direction": 0, "ma50_direction": -1}]
+        self.assertIsNone(compare_walk_forward(records))
+
+    def test_short_history_has_no_records(self):
+        self.assertEqual(list(walk_forward_records(_df(40))), [])
 
 
 if __name__ == "__main__":

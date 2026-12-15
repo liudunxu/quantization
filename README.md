@@ -4,7 +4,7 @@
 
 | 页面 | 地址 | 内容 |
 |------|------|------|
-| 交互应用 | https://quantization.onrender.com | 单股预测（趋势信号 + 逐股规则）、批量扫描 |
+| 交互应用 | https://quantization.onrender.com | 单股预测（价格 vs MA50）、批量扫描 |
 | 每日信号 | https://liudunxu.github.io/quantization | 交易日 06:30 自动更新：市场状态横幅 + 个股趋势强度排序 |
 
 > **先读 [docs/TRADING_LOGIC.md](docs/TRADING_LOGIC.md)**：当前生效逻辑 + 实测结论。

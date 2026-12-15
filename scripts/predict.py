@@ -516,26 +516,15 @@ def run_prediction(
     except Exception as e:
         logger.warning(f"trend signal failed for {code}: {e}")
 
-    # Measured: CatBoost direction ~50%, price vs MA50 ~52%. ML removed entirely;
-    # direction = trend only; confidence is a trend-strength score, NOT a probability.
+    # Full walk-forward on the current A-share watchlist (2026-12-15) found
+    # per-stock best-of-seven selection slightly worse than fixed MA50:
+    # 50.81% vs 50.91% hit rate and lower signed return. Use the simpler baseline.
     trend = prediction.get("trend_ma50")
     gap = prediction.get("trend_gap")
-    if market == "a_share":
-        # measured: per-stock rule selection beats a uniform MA50 call by ~1-1.5pp
-        # out of sample in both halves. HK stays on the MA50 baseline (unstable).
-        from src.predictors.per_stock_strategy import select_rule
-        rule, direction, rule_hit = select_rule(df)
-        prediction["rule_hit_rate"] = rule_hit
-        if rule:
-            prediction["direction"] = ("UP" if direction > 0 else
-                                       "DOWN" if direction < 0 else "NEUTRAL")
-            prediction["strategy_rule"] = rule
-            prediction["rule_status"] = "selected" if direction else "abstain"
-        elif trend in ("up", "down"):
-            prediction["direction"] = "UP" if trend == "up" else "DOWN"
-            prediction["rule_status"] = "fallback_ma50"
-    elif trend in ("up", "down"):
+    if trend in ("up", "down"):
         prediction["direction"] = "UP" if trend == "up" else "DOWN"
+        prediction["strategy_rule"] = "ma50"
+        prediction["rule_status"] = "fixed_ma50"
     # NOT a probability: how far the price sits from its own MA50, capped.
     prediction["confidence"] = min(0.5 + abs(gap or 0.0), 0.75)
     prediction["ma50_strength"] = prediction["confidence"]
