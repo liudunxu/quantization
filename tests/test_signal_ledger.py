@@ -327,7 +327,7 @@ class TestReview(unittest.TestCase):
         self.assertEqual(r["rolling_summary"]["days"], 3)
         self.assertEqual(r["rolling_summary"]["n"], 3)
         self.assertEqual(r["rolling_summary"]["hits"], 3)
-        self.assertEqual(r["out_of_watchlist"], 0)
+        self.assertEqual(r["unscorable"], 0)
 
     def test_dropped_symbol_is_reported_apart_from_missing_data(self):
         from scripts.review import build_review
@@ -342,8 +342,22 @@ class TestReview(unittest.TestCase):
         self.assertEqual(r["emitted"], 2)
         self.assertEqual(r["scored"], 1)
         self.assertEqual(r["missing"], 1)
-        self.assertEqual(r["out_of_watchlist"], 1)
-        self.assertEqual(r["rolling_summary"]["out_of_watchlist"], 1)
+        self.assertEqual(r["unscorable"], 1)
+        self.assertEqual(r["rolling_summary"]["unscorable"], 1)
+
+    def test_delisted_symbol_that_still_has_bars_is_not_unscorable(self):
+        from scripts.review import build_review
+        dates = pd.bdate_range("2026-01-01", periods=4)
+        closes = {"X": pd.Series([100, 101, 102, 103], index=dates, dtype=float),
+                  "Y": pd.Series([100, 99, 98, 97], index=dates, dtype=float)}
+        d = dates[1].strftime("%Y-%m-%d")
+        ops = [{"date": d, "code": "X", "indicator": "_trend", "direction": 1},
+               {"date": d, "code": "Y", "indicator": "_trend", "direction": 1}]
+        with mock.patch("scripts.scan.load_watchlist", return_value=["X"]):
+            r = build_review(ops, closes)
+        self.assertEqual(r["scored"], 2)
+        self.assertEqual(r["unscorable"], 0)
+        self.assertEqual(r["rolling_summary"]["unscorable"], 0)
 
 
 class TestLiveOnlyStats(unittest.TestCase):

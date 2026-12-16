@@ -186,12 +186,11 @@ def _coverage(rows, regime, review):
     r = (review or {}).get("review") or {}
     emitted = int(r.get("emitted", 0) or 0)
     scored = int(r.get("scored", r.get("n", 0)) or 0)
-    # Symbols dropped from the watchlist never get bars refreshed again, so
-    # their emitted opinions can never be scored. Counting them as missing
-    # data would flag the page as degraded forever.
-    out_of_watchlist = int(r.get("out_of_watchlist", 0) or 0)
-    scorable = max(emitted - out_of_watchlist, 0)
-    ratio = scored / scorable if scorable else None
+    # Dropped symbols stop receiving bars, so only their unscored calls are
+    # excluded from coverage; existing bars remain scorable.
+    unscorable = int(r.get("unscorable", 0) or 0)
+    scorable = max(emitted - unscorable, 0)
+    ratio = min(scored / scorable, 1.0) if scorable else None
     degraded = ((expected and len(rows) < expected)
                 or (ratio is not None and ratio < 0.8))
     return {
@@ -200,7 +199,7 @@ def _coverage(rows, regime, review):
         "review_emitted": emitted,
         "review_scored": scored,
         "review_scorable": scorable,
-        "review_out_of_watchlist": out_of_watchlist,
+        "review_unscorable": unscorable,
         "review_coverage": round(ratio, 4) if ratio is not None else None,
         "degraded": bool(degraded),
     }
@@ -225,11 +224,11 @@ def action_summary(regime, review, coverage):
     emitted = coverage.get("review_emitted", 0)
     scored = coverage.get("review_scored", 0)
     scorable = coverage.get("review_scorable", emitted)
-    dropped = coverage.get("review_out_of_watchlist", 0)
+    dropped = coverage.get("review_unscorable", 0)
     if emitted:
         coverage_text = f"复盘覆盖 {scored}/{scorable}"
         if dropped:
-            coverage_text += f"（另有 {dropped} 条已退出 watchlist）"
+            coverage_text += f"（另有 {dropped} 条因退池无法评分）"
     else:
         coverage_text = "暂无复盘覆盖"
     data_dates = sorted({m.get("data_date") for m in markets.values() if m.get("data_date")})
@@ -502,8 +501,9 @@ def review_card(payload):
     coverage = f"评分覆盖 {r.get('scored', n)}/{r.get('emitted', n)}"
     if r.get("missing"):
         coverage += f"，{r['missing']} 条因缺数据未评分"
-    if r.get("out_of_watchlist"):
-        coverage += f"（其中 {r['out_of_watchlist']} 条已退出 watchlist，不再更新行情）"
+    if r.get("unscorable"):
+        coverage += (f"（其中 {r['unscorable']} 条的标的已退出 watchlist，"
+                     "行情不再更新，无法再评分）")
     rs = r.get("rolling_summary") or {}
     rolling = ""
     if rs.get("days", 0) > 1 and rs.get("hit_rate") is not None:

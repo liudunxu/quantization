@@ -111,11 +111,17 @@ class TestReportApi(unittest.TestCase):
 
     def test_dropped_symbols_do_not_degrade_coverage(self):
         coverage = build_report._coverage([], None, {"review": {
-            "emitted": 68, "scored": 63, "out_of_watchlist": 5,
+            "emitted": 68, "scored": 63, "unscorable": 5,
         }})
         self.assertEqual(coverage["review_scorable"], 63)
         self.assertEqual(coverage["review_coverage"], 1.0)
         self.assertFalse(coverage["degraded"])
+
+    def test_coverage_never_exceeds_one(self):
+        coverage = build_report._coverage([], None, {"review": {
+            "emitted": 10, "scored": 10, "unscorable": 1,
+        }})
+        self.assertEqual(coverage["review_coverage"], 1.0)
 
     def test_details_and_ai_commentary_start_collapsed(self):
         rows = [{"stock_code": "X", "direction": "UP", "trend_gap": 0.1,

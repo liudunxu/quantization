@@ -182,8 +182,9 @@ flowchart LR
   （`indicator="_trend"`），复盘取**最近一个已有结果的日期**；收盘到收盘命中率单独保留为研究口径，
   并披露 `emitted/scored/missing` 和按市场、UP/DOWN 分组结果。
   另给出最近 10 个可评分信号日的滚动合计（`rolling` / `rolling_summary`），避免把单日 40 来条相关样本
-  当成结论；已退出 watchlist 的代码单列为 `out_of_watchlist`（其行情不再刷新，永远无法评分），
-  页面覆盖率分母改用 `emitted - out_of_watchlist`，不再因此长期标 degraded。另对实时 UP 观点模拟次日开盘买入，
+  当成结论；**已退出 watchlist 且因此无法评分**的观点单列为 `unscorable`（其行情不再刷新，
+  永远评不了），页面覆盖率分母改用 `emitted - unscorable` 并封顶 1.0，不再因此长期标 degraded。
+  仍有可评分行情的已退池标的照常评分，不计入 `unscorable`。另对实时 UP 观点模拟次日开盘买入，
   A 股在再下一交易日开盘退出（T+1），港/美股在当日收盘退出，扣 20bp 往返假设成本；
   DOWN 只表示回避/减仓，不按做空收益计算。除均值外，`api.json.review` 提供每笔中位数、
   最大/最小值、正收益笔数，以及按信号日等权的平均/中位净收益和正收益天数；同日股票信号

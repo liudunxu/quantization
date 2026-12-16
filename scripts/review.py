@@ -130,9 +130,9 @@ def _research_stats(rows):
 def _watchlist_codes():
     """Current watchlist codes, or None when the file cannot be read.
 
-    A symbol dropped from stocks.txt stops getting bars refreshed, so its
-    already-emitted opinions can never be scored again. Counting those as
-    missing data would keep the daily page permanently degraded.
+    A symbol dropped from stocks.txt stops getting bars refreshed, so an
+    opinion that could not be scored for it can never be scored. Counting
+    those as missing data would keep the daily page permanently degraded.
     """
     try:
         from scripts.scan import load_watchlist
@@ -190,10 +190,14 @@ def build_review(opinions, bars, cost_bps=20, rolling_days=ROLLING_DAYS):
         rows, hits = _score_calls(date_calls, bars, cost_bps)
         if not rows:
             continue
+        scored_codes = {r["code"] for r in rows}
         scored.append({
             "date": date, "rows": rows, "hits": hits, "date_calls": date_calls,
-            "out_of_watchlist": (sum(1 for o in date_calls if o["code"] not in watchlist)
-                                 if watchlist is not None else None),
+            # Dropped symbols with existing bars remain scorable.
+            "unscorable": (sum(1 for o in date_calls
+                               if o["code"] not in watchlist
+                               and o["code"] not in scored_codes)
+                           if watchlist is not None else None),
         })
         if len(scored) >= max(1, rolling_days):
             break
@@ -208,7 +212,7 @@ def build_review(opinions, bars, cost_bps=20, rolling_days=ROLLING_DAYS):
         "hit_rate": round(e["hits"] / len(e["rows"]), 4),
         "emitted": len(e["date_calls"]), "scored": len(e["rows"]),
         "missing": len(e["date_calls"]) - len(e["rows"]),
-        "out_of_watchlist": e["out_of_watchlist"],
+        "unscorable": e["unscorable"],
     } for e in scored]
     total_n = sum(x["n"] for x in rolling)
     total_hits = sum(x["hits"] for x in rolling)
@@ -217,7 +221,7 @@ def build_review(opinions, bars, cost_bps=20, rolling_days=ROLLING_DAYS):
         "hit_rate": round(latest["hits"] / len(rows), 4),
         "emitted": len(date_calls), "scored": len(rows),
         "missing": len(date_calls) - len(rows),
-        "out_of_watchlist": latest["out_of_watchlist"],
+        "unscorable": latest["unscorable"],
         "by_direction": {
             side: _research_stats([x for x in rows if x["predicted"] == direction])
             for side, direction in (("UP", 1), ("DOWN", -1))
@@ -235,8 +239,8 @@ def build_review(opinions, bars, cost_bps=20, rolling_days=ROLLING_DAYS):
             "emitted": sum(x["emitted"] for x in rolling),
             "scored": sum(x["scored"] for x in rolling),
             "missing": sum(x["missing"] for x in rolling),
-            "out_of_watchlist": (sum(x["out_of_watchlist"] or 0 for x in rolling)
-                                 if watchlist is not None else None),
+            "unscorable": (sum(x["unscorable"] or 0 for x in rolling)
+                            if watchlist is not None else None),
         },
         "rows": rows,
     }
