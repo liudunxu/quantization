@@ -50,6 +50,18 @@ flowchart TD
 - 统一**前复权(qfq)**、成交量单位(股)、时区(naive midnight)、港股代码 5 位补零。
 - 任一数据源异常自动降级，不中断；`data_providers.priority` 可在 config 调整。
 - akshare 锁定 `==1.20.73`（接口频繁改名，升级前需测试）。
+- **免 Key 公司公告**（`src/data_providers/cninfo_provider.py`）：每日从巨潮公开接口读取 A/H watchlist
+  最近 3 天公告，优先保留业绩、盈利警告、回购、增减持、风险等重要事件，每股最多 3 条，写入 Supabase
+  `news` 供事件审计和 AI 点评；连续 3 个代码失败即停止本批次，不阻塞报告。公告不进入 ML 特征或交易信号。
+  新闻 upsert 显式使用 `on_conflict=date,code,title`，快照显式使用 `date,kind`，因此保留旧表 `id` 主键时
+  只需添加对应唯一索引，无需删表重建。
+- **可选 Tavily 新闻**：配置 `TAVILY_API_KEY` 后查询 A/H 市场新闻，请求固定 `topic="news"`、
+  `time_range="week"`，避免仅靠「今日」关键词带回旧闻；搜索结果仍需结合来源判断，不进入交易信号。
+- **API 读穿缓存**（`src/data_providers/api_cache.py` + Supabase `api_cache`）：优先读取未过期 JSON，
+  miss/过期才请求外部 API 并写回；缓存读写失败均降级为直接请求。TTL：CNINFO 12h、Tavily/Finnhub 6h、
+  HKMA 24h、OpenRouter 免费模型列表 1h、点评 24h。点评缓存键为模型列表+prompt+推理设置的 SHA-256，
+  仅正文 ≥40 字才缓存；空公告列表也缓存以避免重复查询。OpenRouter `/key` 实时额度不缓存；额度耗尽时
+  仍可使用未过期的点评缓存，缓存 miss 才停止生成。
 
 ### 特征（`src/features/`，约 200+ 维）
 - 技术：均线/RSI/MACD/布林/ATR/ADX/KDJ/MFI/CCI/形态/量价…
@@ -73,7 +85,7 @@ flowchart TD
   市场状态、台账、复盘与日历的行情读取只取 Supabase 已有完成 bar，缺数据就标记缺失，不再逐步骤重复打行情 API；
   `repair_bars` 显式关闭该开关以执行补数。`SUPABASE_AS_OF_{A_SHARE,HK,US}` 按市场固定为
   信号中**出现次数最多、并列取较早**的 `prediction_date`，后续步骤跨收盘也不能引入新 bar；
-  显式更老的历史查询仍可保持老日期。新闻、ADR 与真实交易日历仍使用各自外部数据。
+  显式更老的历史查询仍可保持老日期。新闻、公司公告、HKMA、ADR 与真实交易日历仍使用各自外部数据。
   已有历史充足时，增量 tail 只要求 1 行，不把完整窗口的 `min_rows=300` 错套到 30 行 tail。
 - A 股以 Tencent 为首选（Tushare 在 2026-12-14 运行中反复触发限流，随后均由 Tencent 成功降级），
   Tushare 保留备用；Yahoo 行业信息使用其上海 `.SS` 后缀，东财股票分红接口不再对港股、指数、
@@ -215,6 +227,10 @@ flowchart LR
   下调，**只降不升**（不加杠杆）。`trend_exposure` 保留缩放前的趋势仓位，页面在两者不同时会标注
   「趋势 x% × 波动率下调」。宽度确认（个股站上自身 MA50 的比例）单独用略好，但与波动率目标叠加后
   Sharpe 反而更低，**未采用**（见 §8）。
+- **港股流动性上下文**（`src/data_providers/hkma_provider.py`，免 Key）：从香港金管局官方 Open API 读取
+  最新隔夜/1 个月 HIBOR、贴现窗基本利率及银行体系总结余，附日变化和数据日期，写入
+  `regime.markets.港股.liquidity`。每日页明确标注「不参与仓位」，AI 点评可引用；接口失败只跳过该上下文。
+  当前没有经过样本外验证，故不修改趋势/波动率仓位规则。
 - **放量覆盖**（仅 A 股）：任一主要权益 ETF（510300/510500/159915）当日量比 >2、其 bar 日期
   与篮子 `data_date` 一致、且等于本次固定 A 股水位（交互模式则为最近已完成交易日）时，
   `suggested_exposure` 才直接提到 100%，`spike_today`/`spike_etfs` 记录触发源；共享同一个过期日期
@@ -234,9 +250,17 @@ flowchart LR
 - `regime`（多头/空头）仍只看 gap50 的正负；MA100 / MA200 作辅助确认（展示"几根均线上方"）。
 - 每日信号页顶部横幅展示；交互应用经 `/market-regime` API 展示
   （缓存 1h、启动预热、并发去重）。
-- **AI 市场点评**（`scripts/llm_commentary.py`，可选）：每次运行用 `pick_free_model.py` 自动挑一个
-  可用的 OpenRouter 免费模型，对当日信号做描述性总结。**不预测涨跌、不给买卖建议**，页面标注
+- **AI 市场点评**（`scripts/llm_commentary.py`，可选）：每次运行从 OpenRouter `/models` 实时筛选
+  所有费用字段均为零的文本模型，按优选系列、发布时间、上下文长度排序，排除必须开启推理的模型后
+  取前 3 个交给官方 `models` 回退机制；列表只含免费模型，避免回退到付费模型产生费用。自动模式关闭
+  可选推理，避免推理 token 耗尽输出预算而没有正文。正式生成前读取每个已配置 Key 的 `/key` 每日免费
+  请求余量，跳过余量为 0 的 Key，全部耗尽才跳过本次点评并等待 UTC 00:00 重置；额度接口暂时不可用则
+  继续尝试。主 Key 遇到认证、额度、限流、服务端或网络错误时自动尝试 `OPENROUTER_API_KEY_2`，每次运行
+  每个 Key 最多发起一次生成请求。响应里的实际模型 ID 写入点评，不把首选模型误记为最终使用模型。OpenRouter
+  说明多账号/Key 不提高全局速率限额，主备机制只提高可用性。模型对当日信号做描述性总结，
+  **不预测涨跌、不给买卖建议**，页面标注
   「AI 生成，仅供阅读」。无 key / 无可用模型 / 调用失败一律跳过，不阻塞报告；`api.json.commentary` 同步提供。
+  设置 `OPENROUTER_MODEL` 可固定模型并关闭自动发现。
 
 ---
 

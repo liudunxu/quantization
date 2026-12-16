@@ -119,12 +119,10 @@ jobs:
       - name: AI market commentary (optional)
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_API_KEY_2: ${{ secrets.OPENROUTER_API_KEY_2 }}
         run: |
-          MODEL=$(python scripts/pick_free_model.py) || true
-          if [ -n "$MODEL" ]; then
-            OPENROUTER_MODEL="$MODEL" python scripts/llm_commentary.py \
-              --signals signals.json --regime market_regime.json --out commentary.json || true
-          fi
+          python scripts/llm_commentary.py \
+            --signals signals.json --regime market_regime.json --out commentary.json || true
         continue-on-error: true
       - name: Signal ledger (record opinions + measured hit rates)
         run: |

@@ -312,6 +312,13 @@ def compute_market_regime(codes=None, days=400, max_stocks=None, execution_stats
                 reg["spike_today"] = bool(hit)
                 if hit:  # volume spike overrides the trend call to full exposure
                     reg["suggested_exposure"] = 1.0
+            elif g == "港股":
+                try:
+                    from src.data_providers.hkma_provider import fetch_liquidity
+                    reg["liquidity"] = fetch_liquidity()
+                except Exception as e:
+                    print(f"  HKMA liquidity skipped: {type(e).__name__}: {str(e)[:60]}",
+                          file=sys.stderr)
             result["markets"][g] = reg
     if execution_stats:
         etf_basket = etf_research_basket(days=days)

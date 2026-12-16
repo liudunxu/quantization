@@ -27,6 +27,7 @@ src/
 ├── utils/           # 缓存 / 配置 / 股票信息 / 重要日期 / 策略参数
 └── web/             # 单文件 Web 页面
 scripts/             # predict / scan / build_report / market_regime / prediction_strategies
+supabase/            # Supabase 建表与索引 SQL
 ```
 
 ## Important Files
@@ -42,6 +43,9 @@ scripts/             # predict / scan / build_report / market_regime / predictio
 | `src/predictors/ensemble_predictor.py` | 加权投票 + 置信度校准（**已不在预测链路，仅测试覆盖**） |
 | `src/utils/trading_calendar.py` | 真实交易日历（`target_date`） |
 | `src/data_providers/supabase_store.py` | 远端 bar/台账存储（分页读取、分批写入、重试） |
+| `src/data_providers/api_cache.py` | Supabase `api_cache` 读穿缓存（TTL、故障降级） |
+| `src/data_providers/cninfo_provider.py` | 免 Key 巨潮 A/H 公司公告（事件审计与点评） |
+| `src/data_providers/hkma_provider.py` | 免 Key HKMA HIBOR / 银行体系流动性（研究上下文） |
 | `src/utils/cache.py` | 特征缓存（SQLite + 可选 Redis） |
 | `configs/config.yaml` | 全部生效参数 |
 

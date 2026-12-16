@@ -123,6 +123,16 @@ class TestReportApi(unittest.TestCase):
         }})
         self.assertEqual(coverage["review_coverage"], 1.0)
 
+    def test_regime_card_shows_liquidity_as_context_only(self):
+        card = build_report.regime_card({"markets": {"港股": {
+            "regime": "bear", "suggested_exposure": 0, "data_date": "2026-12-15",
+            "liquidity": {"data_date": "2026-12-15", "hibor_1m": 3.74482,
+                          "hibor_1m_change": 0.03232, "aggregate_balance_hkd_mn": 54065},
+        }}})
+        self.assertIn("流动性（不参与仓位）", card)
+        self.assertIn("1个月HIBOR 3.74%", card)
+        self.assertIn("总结余 540.6亿港元", card)
+
     def test_details_and_ai_commentary_start_collapsed(self):
         rows = [{"stock_code": "X", "direction": "UP", "trend_gap": 0.1,
                  "bullish_details": [{"text": "均线多头", "key": "ma", "importance": 3}]}]

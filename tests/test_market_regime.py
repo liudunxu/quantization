@@ -70,6 +70,15 @@ class TestComputeUniverse(unittest.TestCase):
             result = mr.compute_market_regime()
         self.assertEqual(fetch.call_count, len(codes))
         self.assertEqual(result["markets"]["A股"]["expected"], 3)
+    def test_hk_regime_includes_hkma_context(self):
+        import scripts.market_regime as mr
+        dates = pd.bdate_range("2026-01-01", periods=120)
+        with mock.patch.object(mr, "fetch_stock_data", return_value=_df(dates, 10, 20)), \
+             mock.patch("src.data_providers.hkma_provider.fetch_liquidity",
+                        return_value={"data_date": "2026-12-15", "hibor_1m": 3.74}):
+            result = mr.compute_market_regime(codes=["0700.HK", "9988.HK", "1810.HK"])
+        self.assertEqual(result["markets"]["港股"]["liquidity"]["hibor_1m"], 3.74)
+
     def test_execution_stats_are_opt_in(self):
         import scripts.market_regime as mr
         dates = pd.bdate_range("2026-01-01", periods=120)

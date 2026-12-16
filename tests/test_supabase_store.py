@@ -30,6 +30,17 @@ class TestStore(unittest.TestCase):
         self.assertEqual(body[0]["source"], "tencent")
         self.assertIn("date", body[0])
 
+    def test_upsert_accepts_explicit_conflict_target(self):
+        row = {"date": "2026-12-16", "code": "X", "title": "news"}
+        with mock.patch.object(store, "_req", return_value=None) as rq:
+            store.upsert_rows("news", [row], on_conflict="date,code,title")
+        self.assertEqual(rq.call_args.args[1], "news?on_conflict=date,code,title")
+
+    def test_snapshot_uses_date_kind_conflict_target(self):
+        with mock.patch.object(store, "upsert_rows", return_value=1) as upsert:
+            store.save_snapshot("regime", {"markets": {}}, date="2026-12-16")
+        self.assertEqual(upsert.call_args.kwargs["on_conflict"], "date,kind")
+
     def test_upsert_drops_unusable_rows_and_logs_them(self):
         df = _df("2026-12-08", rows=3)
         df.loc[df.index[1], "volume"] = float("nan")

@@ -116,12 +116,13 @@ def delete_rows(table, query):
     return _req("DELETE", f"{table}{query}", prefer="return=representation") or []
 
 
-def upsert_rows(table, rows):
-    """Idempotent upsert, chunked so a large batch cannot blow the request size."""
+def upsert_rows(table, rows, on_conflict=None):
+    """Idempotent upsert, optionally keyed by a unique index instead of the PK."""
     if not rows:
         return 0
+    path = f"{table}?on_conflict={on_conflict}" if on_conflict else table
     for i in range(0, len(rows), CHUNK):
-        _req("POST", table, rows[i:i + CHUNK])
+        _req("POST", path, rows[i:i + CHUNK])
     return len(rows)
 
 
@@ -140,7 +141,8 @@ def save_snapshot(kind, payload, date=None):
         return 0
     cst = timezone(timedelta(hours=8))
     date = date or datetime.now(cst).strftime("%Y-%m-%d")
-    return upsert_rows("snapshots", [{"date": date, "kind": kind, "payload": payload}])
+    return upsert_rows("snapshots", [{"date": date, "kind": kind, "payload": payload}],
+                       on_conflict="date,kind")
 
 
 BAR_FIELDS = ("open", "high", "low", "close", "volume")

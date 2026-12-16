@@ -8,14 +8,17 @@ Never blocks the report: no key / no free model / API error / empty answer all
 exit 0 without writing a file.
 
 Usage:
-    OPENROUTER_API_KEY=... [OPENROUTER_MODEL=...] python scripts/llm_commentary.py \
+    OPENROUTER_API_KEY=... [OPENROUTER_API_KEY_2=...] [OPENROUTER_MODEL=...] \
+        python scripts/llm_commentary.py \
         --signals signals.json --regime market_regime.json --out commentary.json
 """
 
 import argparse
+import hashlib
 import json
 import os
 import sys
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -23,6 +26,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from scripts.build_report import load_rows  # noqa: E402
+from scripts.pick_free_model import (  # noqa: E402
+    candidate_models,
+    configured_keys,
+    remaining_free_requests,
+)
+from src.data_providers.api_cache import cached_json  # noqa: E402
 
 API = "https://openrouter.ai/api/v1/chat/completions"
 MAX_CHARS = 600
@@ -48,6 +57,15 @@ def build_prompt(rows, regime):
         parts.append(f"{m.get('trend_strength', 0)}/3 均线上方")
         if m.get("vol20") is not None:
             parts.append(f"波动率 {m['vol20']:.0%}")
+        liquidity = m.get("liquidity") or {}
+        if liquidity.get("hibor_1m") is not None:
+            parts.append(f"1个月HIBOR {liquidity['hibor_1m']:.2f}%")
+        if liquidity.get("hibor_1m_change") is not None:
+            parts.append(f"HIBOR日变动 {liquidity['hibor_1m_change'] * 100:+.1f}bp")
+        if liquidity.get("aggregate_balance_hkd_mn") is not None:
+            parts.append(f"银行体系总结余 {liquidity['aggregate_balance_hkd_mn'] / 100:.1f}亿港元")
+        if liquidity.get("data_date"):
+            parts.append(f"流动性数据截至{liquidity['data_date']}")
         lines.append("，".join(parts))
     ranked = sorted(rows, key=lambda r: r.get("trend_gap") if r.get("trend_gap") is not None else -9,
                     reverse=True)
@@ -70,17 +88,47 @@ def build_prompt(rows, regime):
     return "\n".join(lines)
 
 
-def ask(model, key, prompt, timeout=120):
-    body = json.dumps({
-        "model": model, "max_tokens": 700, "temperature": 0.3,
+def _ask_once(models, key, prompt, timeout=120, disable_reasoning=False):
+    if isinstance(models, str):
+        models = [models]
+    if not models:
+        raise ValueError("no model candidates")
+    payload = {
+        "model": models[0], "max_tokens": 700, "temperature": 0.3,
         "messages": [{"role": "user", "content": prompt}],
-    }).encode()
+    }
+    if len(models) > 1:
+        payload["models"] = models
+    if disable_reasoning:
+        payload["reasoning"] = {"enabled": False, "exclude": True}
+    body = json.dumps(payload).encode()
     req = urllib.request.Request(API, data=body, method="POST", headers={
         "Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         d = json.loads(r.read().decode("utf-8", "replace"), strict=False)
     msg = (d.get("choices") or [{}])[0].get("message", {})
-    return (msg.get("content") or "").strip()
+    return (msg.get("content") or "").strip(), d.get("model") or models[0]
+
+
+def ask(models, keys, prompt, timeout=120, disable_reasoning=False):
+    if isinstance(keys, str):
+        keys = [keys]
+    if not keys:
+        raise ValueError("no API keys")
+    last_error = None
+    for index, key in enumerate(keys):
+        try:
+            return _ask_once(models, key, prompt, timeout=timeout,
+                             disable_reasoning=disable_reasoning)
+        except urllib.error.HTTPError as e:
+            if e.code not in (401, 402, 403, 408, 429, 500, 502, 503, 504):
+                raise
+            last_error = e
+            print(f"OpenRouter key #{index + 1} failed: HTTP {e.code}", file=sys.stderr)
+        except (urllib.error.URLError, TimeoutError) as e:
+            last_error = e
+            print(f"OpenRouter key #{index + 1} failed: {type(e).__name__}", file=sys.stderr)
+    raise last_error
 
 
 def main():
@@ -90,10 +138,10 @@ def main():
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
-    key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    keys = configured_keys()
     model = os.environ.get("OPENROUTER_MODEL", "").strip()
-    if not key or not model:
-        print("skip commentary: OPENROUTER_API_KEY / OPENROUTER_MODEL not set", file=sys.stderr)
+    if not keys:
+        print("skip commentary: OPENROUTER_API_KEY not set", file=sys.stderr)
         return 0
     try:
         rows = load_rows(args.signals)
@@ -101,7 +149,43 @@ def main():
         if not rows:
             print("skip commentary: no signals", file=sys.stderr)
             return 0
-        text = ask(model, key, build_prompt(rows, regime))
+        if not model or model.endswith(":free") or model == "openrouter/free":
+            usable_keys = []
+            for index, key in enumerate(keys):
+                try:
+                    remaining = remaining_free_requests(key)
+                except (urllib.error.URLError, TimeoutError, ValueError) as e:
+                    print(f"quota check unavailable for key #{index + 1}: {e}", file=sys.stderr)
+                else:
+                    if remaining == 0:
+                        print(f"OpenRouter key #{index + 1}: daily free quota exhausted",
+                              file=sys.stderr)
+                        continue
+                usable_keys.append(key)
+            keys = usable_keys
+            if not keys:
+                print("all free quotas exhausted; trying cached commentary", file=sys.stderr)
+        models = [model] if model else candidate_models("")
+        if not models:
+            print("skip commentary: no free model available", file=sys.stderr)
+            return 0
+        prompt = build_prompt(rows, regime)
+        cache_material = json.dumps({
+            "models": models, "prompt": prompt, "reasoning_disabled": not model,
+        }, ensure_ascii=False, sort_keys=True)
+        cache_key = hashlib.sha256(cache_material.encode()).hexdigest()
+
+        def generate():
+            if not keys:
+                raise ValueError("no API keys with available quota")
+            text, used = ask(models, keys, prompt, disable_reasoning=not model)
+            return {"text": text, "model": used}
+
+        result = cached_json(
+            "openrouter-commentary", cache_key, 24 * 3600, generate,
+            cache_when=lambda payload: len(payload.get("text") or "") >= 40,
+        )
+        text, used_model = result["text"], result["model"]
     except Exception as e:  # never block the daily report on the LLM
         print(f"skip commentary: {type(e).__name__}: {e}", file=sys.stderr)
         return 0
@@ -110,10 +194,10 @@ def main():
         return 0
     cst = timezone(timedelta(hours=8))
     Path(args.out).write_text(json.dumps({
-        "model": model, "text": text[:MAX_CHARS],
+        "model": used_model, "text": text[:MAX_CHARS],
         "generated": datetime.now(cst).strftime("%Y-%m-%d %H:%M"),
     }, ensure_ascii=False), encoding="utf-8")
-    print(f"commentary written: {args.out} ({model}, {len(text)} chars)")
+    print(f"commentary written: {args.out} ({used_model}, {len(text)} chars)")
     return 0
 
 

@@ -15,11 +15,18 @@ import os
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from src.data_providers.api_cache import cached_json
 
 API = "https://openrouter.ai/api/v1"
+CANDIDATE_LIMIT = 3
 # Families that have been strong when free; only a tie-breaker, not a whitelist.
-PREFERRED = ("nemotron-3-ultra", "nemotron-3.5-super", "gemma-4-31b", "gemma-4-26b",
-             "qwen3", "deepseek", "glm", "kimi", "minimax", "llama-4")
+PREFERRED = ("nemotron-3.5-super", "nemotron-3.5-lightning", "glm-5", "nemotron-3-ultra",
+             "gemma-4-31b", "gemma-4-26b", "qwen3", "deepseek", "glm", "kimi", "minimax",
+             "llama-4")
 
 
 def _get(path, key, timeout=60):
@@ -28,25 +35,51 @@ def _get(path, key, timeout=60):
         return json.loads(r.read().decode("utf-8", "replace"), strict=False)
 
 
-def free_models(key):
+def _free_models(key):
     data = _get("/models", key).get("data", [])
     out = []
     for m in data:
         p = m.get("pricing") or {}
         try:
-            free = float(p.get("prompt", 1)) == 0 and float(p.get("completion", 1)) == 0
+            free = bool(p) and all(float(value or 0) == 0 for value in p.values())
         except (TypeError, ValueError):
             free = False
-        if free and m.get("id"):
-            out.append({"id": m["id"], "ctx": int(m.get("context_length") or 0)})
+        outputs = (m.get("architecture") or {}).get("output_modalities") or []
+        if free and outputs == ["text"] and m.get("id"):
+            out.append({"id": m["id"], "ctx": int(m.get("context_length") or 0),
+                        "created": int(m.get("created") or 0),
+                        "reasoning": m.get("reasoning") or {}})
     return out
+
+
+def free_models(key):
+    return cached_json("openrouter", "free-text-models-v1", 3600,
+                       lambda: _free_models(key))
 
 
 def rank(models):
     def score(m):
         pref = next((i for i, f in enumerate(PREFERRED) if f in m["id"]), len(PREFERRED))
-        return (pref, -m["ctx"], m["id"])
+        return (pref, -m.get("created", 0), -m["ctx"], m["id"])
     return sorted(models, key=score)
+
+
+def candidate_models(key, limit=CANDIDATE_LIMIT):
+    models = (m for m in rank(free_models(key)) if not m["reasoning"].get("mandatory"))
+    return [m["id"] for m in list(models)[:limit]]
+
+
+def remaining_free_requests(key):
+    data = _get("/key", key, timeout=15).get("data", {})
+    quota = data.get("free_model_daily_requests") or {}
+    remaining = quota.get("remaining")
+    return int(remaining) if remaining is not None else None
+
+
+def configured_keys():
+    keys = [os.environ.get(name, "").strip()
+            for name in ("OPENROUTER_API_KEY", "OPENROUTER_API_KEY_2")]
+    return list(dict.fromkeys(key for key in keys if key))
 
 
 def probe(model_id, key, timeout=30):
@@ -78,7 +111,7 @@ def main():
         print("no free model available", file=sys.stderr)
         return 2
     print(f"{len(models)} free models; probing top candidates...", file=sys.stderr)
-    for m in models[:4]:  # bounded: worst case ~2 min, never stalls the daily run
+    for m in models[:CANDIDATE_LIMIT]:  # bounded: worst case ~2 min
         if probe(m["id"], key):
             print(m["id"])
             env = os.environ.get("GITHUB_ENV")

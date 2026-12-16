@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Ingest market news into Supabase for LLM-grounded commentary and audit.
+"""Ingest market news and disclosures for LLM-grounded commentary and audit.
 
-Tavily (free 1000 req/month) for broad market news, Finnhub (free 60/min) for
-watchlist company news. Stored for reuse, NOT used as ML features — measured
-news-sentiment features add nothing to direction accuracy.
+CNINFO covers recent A/H company disclosures without a key. Tavily (free 1000
+req/month) adds past-week market news and Finnhub (free 60/min) covers US company
+news. Stored for reuse, NOT used as ML features — measured news-sentiment
+features add nothing to direction accuracy.
 """
 
 import argparse
@@ -18,7 +19,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 warnings.filterwarnings("ignore")
 
+from src.data_providers.api_cache import cached_json  # noqa: E402
+from src.data_providers.cninfo_provider import fetch_disclosures  # noqa: E402
 from src.data_providers.supabase_store import upsert_rows  # noqa: E402
+from src.utils.stock_info import STOCK_NAMES  # noqa: E402
 
 TAVILY_URL = "https://api.tavily.com/search"
 FINNHUB_URL = "https://finnhub.io/api/v1/company-news"
@@ -31,8 +35,9 @@ def _post(url, body, headers):
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
-def tavily_news(query, key, n=5):
-    body = {"query": query, "max_results": n, "search_depth": "basic"}
+def _tavily_news(query, key, n):
+    body = {"query": query, "max_results": n, "search_depth": "basic",
+            "topic": "news", "time_range": "week"}
     req = urllib.request.Request(
         TAVILY_URL, data=json.dumps(body).encode(), method="POST",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
@@ -41,7 +46,15 @@ def tavily_news(query, key, n=5):
     return d.get("results", [])
 
 
-def finnhub_news(code, key, days=3):
+def tavily_news(query, key, n=5):
+    day = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+    return cached_json(
+        "tavily", f"{query}:{n}:{day}", 6 * 3600,
+        lambda: _tavily_news(query, key, n),
+    )
+
+
+def _finnhub_news(code, key, days):
     import pandas as pd
     end = pd.Timestamp.today().strftime("%Y-%m-%d")
     start = (pd.Timestamp.today() - pd.Timedelta(days=days)).strftime("%Y-%m-%d")
@@ -49,6 +62,30 @@ def finnhub_news(code, key, days=3):
     url = (f"{FINNHUB_URL}?symbol={sym}&from={start}&to={end}&token={key}")
     with urllib.request.urlopen(url, timeout=30) as r:
         return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def finnhub_news(code, key, days=3):
+    day = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+    return cached_json(
+        "finnhub", f"{code}:{days}:{day}", 6 * 3600,
+        lambda: _finnhub_news(code, key, days),
+    )
+
+
+def _company_codes():
+    path = Path(__file__).parent.parent / "stocks.txt"
+    codes = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        code = line.strip()
+        if not code or code.startswith("#"):
+            continue
+        if code in ("000001.SH", "399001.SZ", "399006.SZ"):
+            continue
+        if "ETF" in STOCK_NAMES.get(code, ""):
+            continue
+        if code.endswith((".SH", ".SZ", ".HK")):
+            codes.append(code)
+    return codes
 
 
 def main():
@@ -61,6 +98,17 @@ def main():
     rows = []
     cst = timezone(timedelta(hours=8))
     today = datetime.now(cst).strftime("%Y-%m-%d")
+    failures = 0
+    for code in _company_codes():
+        try:
+            rows.extend(fetch_disclosures(code, days=3, limit=3))
+            failures = 0
+        except Exception as e:
+            failures += 1
+            print(f"cninfo {code}: {type(e).__name__}: {str(e)[:60]}", file=sys.stderr)
+            if failures >= 3:
+                print("cninfo: stopping after 3 consecutive failures", file=sys.stderr)
+                break
     if tav:
         for q in ("A股 今日 市场", "港股 今日 市场"):
             try:
@@ -79,9 +127,10 @@ def main():
                                  "summary": (r.get("summary") or "")[:400]})
             except Exception as e:
                 print(f"finnhub {code}: {str(e)[:60]}", file=sys.stderr)
+    rows = list({(r.get("date"), r.get("code"), r.get("title")): r for r in rows}.values())
     if rows:
         try:
-            n = upsert_rows("news", rows)
+            n = upsert_rows("news", rows, on_conflict="date,code,title")
             print(f"news ingested: {n} rows")
         except Exception as e:
             # fail-safe: a missing table or a Supabase outage must never block

@@ -276,12 +276,29 @@ def regime_card(payload):
                 f"持有 {b['total_return']:+.1%}；换仓 {s['rebalances']} 次。"
                 "分数仓位、当前成分，未含整手/容量。</div>"
             )
+        liquidity = m.get("liquidity") or {}
+        liquidity_parts = []
+        if liquidity.get("hibor_1m") is not None:
+            hibor = f"1个月HIBOR {liquidity['hibor_1m']:.2f}%"
+            if liquidity.get("hibor_1m_change") is not None:
+                hibor += f"（日{liquidity['hibor_1m_change'] * 100:+.1f}bp）"
+            liquidity_parts.append(hibor)
+        if liquidity.get("aggregate_balance_hkd_mn") is not None:
+            liquidity_parts.append(f"总结余 {liquidity['aggregate_balance_hkd_mn'] / 100:.1f}亿港元")
+        liquidity_str = ""
+        if liquidity_parts:
+            liquidity_str = (
+                f"<div style='font-size:11px;color:var(--muted);margin-top:6px'>"
+                f"流动性（不参与仓位）：{' · '.join(liquidity_parts)}"
+                f"（{html.escape(str(liquidity.get('data_date', '-')))}）</div>"
+            )
         cards.append(
             f"<div class='kv'><div class='k'>{html.escape(str(g))}（{n}/{expected} 只 · {data_date}）</div>"
             f"<div class='v' style='color:{'var(--up)' if bull else 'var(--down)'}'>"
             f"{'多头' if bull else '空头'} · {position_label} {exp:.0%}{scaled}{spike}</div>"
             f"<div style='font-size:12px;color:var(--muted)'>{gap_str} · "
-            f"{m.get('trend_strength', 0)}/3 均线上方{vol_str}</div>{research_str}</div>"
+            f"{m.get('trend_strength', 0)}/3 均线上方{vol_str}</div>"
+            f"{liquidity_str}{research_str}</div>"
         )
     return (
         "<div class='card' style='margin-bottom:16px'>"
