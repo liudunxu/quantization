@@ -30,6 +30,32 @@ class TestStore(unittest.TestCase):
         self.assertEqual(body[0]["source"], "tencent")
         self.assertIn("date", body[0])
 
+    def test_upsert_drops_unusable_rows_and_logs_them(self):
+        df = _df("2026-12-08", rows=3)
+        df.loc[df.index[1], "volume"] = float("nan")
+        df.loc[df.index[2], "close"] = float("inf")
+        with mock.patch.object(store, "_req", return_value=None) as rq, \
+             self.assertLogs(store.logger, level="WARNING") as logs:
+            n = store.upsert_bars("0700.HK", df, source="yfinance")
+        self.assertEqual(n, 1)
+        self.assertEqual(len(rq.call_args.args[2]), 1)
+        self.assertIn("dropped 2 unusable row(s)", " ".join(logs.output))
+
+    def test_upsert_writes_nothing_when_every_row_is_unusable(self):
+        df = _df("2026-12-08", rows=2)
+        df["open"] = float("nan")
+        with mock.patch.object(store, "_req", return_value=None) as rq:
+            self.assertEqual(store.upsert_bars("0700.HK", df), 0)
+        self.assertFalse(rq.called)
+
+    def test_request_body_never_carries_non_finite_values(self):
+        with mock.patch.object(store, "BASE", "https://example"), \
+             mock.patch.object(store, "KEY", "key"), \
+             mock.patch("urllib.request.urlopen",
+                        side_effect=AssertionError("must not send")):
+            with self.assertRaises(ValueError):
+                store._req("POST", "bars", [{"close": float("nan")}])
+
     def test_get_bars_empty_returns_empty_df(self):
         with mock.patch.object(store, "_req", return_value=[]):
             self.assertTrue(store.get_bars("X").empty)
@@ -98,6 +124,23 @@ class TestStoreFetchPath(unittest.TestCase):
         self.assertTrue(network.called)
         self.assertEqual(out["close"].iloc[-1], 200.0)
         self.assertIn(("600887.SH", "2026-12-08"), f._store_refreshed)
+
+    def test_store_failure_is_logged_and_falls_back_without_persisting(self):
+        from src.data_providers.fetch_stock_data import StockDataFetcher
+        f = StockDataFetcher(providers=[])
+        fallback = _df("2026-12-08", rows=5)
+        with mock.patch.dict("os.environ", {"SUPABASE_ONLY": "",
+                                            "SUPABASE_URL": "https://example",
+                                            "SUPABASE_KEY": "key"}), \
+             mock.patch.object(f, "_fetch_with_store", side_effect=RuntimeError("boom")), \
+             mock.patch.object(f, "_fetch_network", return_value=fallback) as network, \
+             self.assertLogs("src.data_providers.fetch_stock_data", level="WARNING") as logs:
+            out = f.fetch("0700.HK", days=5, as_of="2026-12-08")
+        self.assertTrue(network.called)
+        self.assertEqual(len(out), 5)
+        joined = " ".join(logs.output)
+        self.assertIn("store path failed", joined)
+        self.assertIn("WITHOUT persisting", joined)
 
     def test_stale_store_fetches_only_gap(self):
         from src.data_providers.fetch_stock_data import StockDataFetcher

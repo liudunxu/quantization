@@ -29,6 +29,7 @@ from src.data_providers import fetch_stock_data  # noqa: E402
 
 MIN_EXECUTION_TRADES = 30
 MIN_EXECUTION_SESSIONS = 10
+ROLLING_DAYS = 10
 
 
 def _closes(data):
@@ -126,53 +127,119 @@ def _research_stats(rows):
     }
 
 
-def build_review(opinions, bars, cost_bps=20):
-    """Score the latest known session and summarize all executable live calls."""
+def _watchlist_codes():
+    """Current watchlist codes, or None when the file cannot be read.
+
+    A symbol dropped from stocks.txt stops getting bars refreshed, so its
+    already-emitted opinions can never be scored again. Counting those as
+    missing data would keep the daily page permanently degraded.
+    """
+    try:
+        from scripts.scan import load_watchlist
+        codes = set(load_watchlist())
+    except Exception as e:  # the review must never fail over the watchlist
+        print(f"  watchlist unavailable: {type(e).__name__}: {str(e)[:60]}",
+              file=sys.stderr)
+        return None
+    return codes or None
+
+
+def _score_calls(date_calls, bars, cost_bps):
+    """Close-to-close research rows for one signal date (exact bar required)."""
+    rows, hits = [], 0
+    for o in date_calls:
+        data = bars.get(o["code"])
+        if data is None:
+            continue
+        s = _closes(data)
+        idx = _exact_index(s, o["date"])
+        if idx < 0 or idx + 1 >= len(s):
+            continue  # exact signal bar and outcome are both required
+        ret = float(s.iloc[idx + 1] / s.iloc[idx] - 1)
+        if not isfinite(ret):
+            continue
+        hit = ret != 0 and (ret > 0) == (o["direction"] > 0)
+        hits += int(hit)
+        row = {"code": o["code"], "predicted": o["direction"],
+               "actual": round(ret, 4), "hit": hit,
+               "entry_date": None, "exit_date": None,
+               "gross_return": None, "net_return": None}
+        row.update(_execution(o, data, cost_bps))
+        rows.append(row)
+    return rows, hits
+
+
+def build_review(opinions, bars, cost_bps=20, rolling_days=ROLLING_DAYS):
+    """Score the latest known session and summarize all executable live calls.
+
+    The latest scorable date keeps the full per-stock detail; the last
+    `rolling_days` scorable dates are summarized alongside it, because a
+    single day of 40-odd correlated calls says almost nothing on its own.
+    """
     calls = [o for o in opinions if o.get("indicator") == "_trend"]
     if not calls:
         return None
-    for date in sorted({o["date"] for o in calls}, reverse=True):
-        date_calls = [x for x in calls if x["date"] == date]
-        rows, hits = [], 0
-        for o in date_calls:
-            data = bars.get(o["code"])
-            if data is None:
-                continue
-            s = _closes(data)
-            idx = _exact_index(s, date)
-            if idx < 0 or idx + 1 >= len(s):
-                continue  # exact signal bar and outcome are both required
-            ret = float(s.iloc[idx + 1] / s.iloc[idx] - 1)
-            if not isfinite(ret):
-                continue
-            hit = ret != 0 and (ret > 0) == (o["direction"] > 0)
-            hits += int(hit)
-            row = {"code": o["code"], "predicted": o["direction"],
-                   "actual": round(ret, 4), "hit": hit,
-                   "entry_date": None, "exit_date": None,
-                   "gross_return": None, "net_return": None}
-            row.update(_execution(o, data, cost_bps))
-            rows.append(row)
-        if rows:
-            rows.sort(key=lambda r: r["actual"])
-            return {
-                "date": date, "n": len(rows), "hits": hits,
-                "hit_rate": round(hits / len(rows), 4),
-                "emitted": len(date_calls), "scored": len(rows),
-                "missing": len(date_calls) - len(rows),
-                "by_direction": {
-                    side: _research_stats([x for x in rows if x["predicted"] == direction])
-                    for side, direction in (("UP", 1), ("DOWN", -1))
-                },
-                "by_market": {
-                    market: _research_stats([x for x in rows
-                                             if _market_of(x["code"]) == market])
-                    for market in sorted({_market_of(x["code"]) for x in rows})
-                },
-                "execution": _execution_summary(calls, bars, cost_bps),
-                "rows": rows,
-            }
-    return None
+    watchlist = _watchlist_codes()
+    by_date = {}
+    for o in calls:
+        by_date.setdefault(o["date"], []).append(o)
+
+    scored = []
+    for date in sorted(by_date, reverse=True):
+        date_calls = by_date[date]
+        rows, hits = _score_calls(date_calls, bars, cost_bps)
+        if not rows:
+            continue
+        scored.append({
+            "date": date, "rows": rows, "hits": hits, "date_calls": date_calls,
+            "out_of_watchlist": (sum(1 for o in date_calls if o["code"] not in watchlist)
+                                 if watchlist is not None else None),
+        })
+        if len(scored) >= max(1, rolling_days):
+            break
+    if not scored:
+        return None
+
+    latest = scored[0]
+    rows = sorted(latest["rows"], key=lambda r: r["actual"])
+    date_calls = latest["date_calls"]
+    rolling = [{
+        "date": e["date"], "n": len(e["rows"]), "hits": e["hits"],
+        "hit_rate": round(e["hits"] / len(e["rows"]), 4),
+        "emitted": len(e["date_calls"]), "scored": len(e["rows"]),
+        "missing": len(e["date_calls"]) - len(e["rows"]),
+        "out_of_watchlist": e["out_of_watchlist"],
+    } for e in scored]
+    total_n = sum(x["n"] for x in rolling)
+    total_hits = sum(x["hits"] for x in rolling)
+    return {
+        "date": latest["date"], "n": len(rows), "hits": latest["hits"],
+        "hit_rate": round(latest["hits"] / len(rows), 4),
+        "emitted": len(date_calls), "scored": len(rows),
+        "missing": len(date_calls) - len(rows),
+        "out_of_watchlist": latest["out_of_watchlist"],
+        "by_direction": {
+            side: _research_stats([x for x in rows if x["predicted"] == direction])
+            for side, direction in (("UP", 1), ("DOWN", -1))
+        },
+        "by_market": {
+            market: _research_stats([x for x in rows
+                                     if _market_of(x["code"]) == market])
+            for market in sorted({_market_of(x["code"]) for x in rows})
+        },
+        "execution": _execution_summary(calls, bars, cost_bps),
+        "rolling": rolling,
+        "rolling_summary": {
+            "days": len(rolling), "n": total_n, "hits": total_hits,
+            "hit_rate": round(total_hits / total_n, 4) if total_n else None,
+            "emitted": sum(x["emitted"] for x in rolling),
+            "scored": sum(x["scored"] for x in rolling),
+            "missing": sum(x["missing"] for x in rolling),
+            "out_of_watchlist": (sum(x["out_of_watchlist"] or 0 for x in rolling)
+                                 if watchlist is not None else None),
+        },
+        "rows": rows,
+    }
 
 
 def main():

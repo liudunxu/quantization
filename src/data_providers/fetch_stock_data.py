@@ -181,8 +181,16 @@ class StockDataFetcher:
         if os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_KEY"):
             try:
                 return self._fetch_with_store(stock_code, days, providers, as_of, min_rows)
-            except Exception:
-                pass  # store unavailable -> pure network chain
+            except Exception as e:
+                # Store read/write failed. The network chain still answers,
+                # but nothing is persisted, so every later Supabase-only
+                # step (regime, ledger, review) silently misses this
+                # session. Say so instead of falling back in silence.
+                logger.warning(
+                    "[StockDataFetcher] store path failed for %s (%s: %s); "
+                    "falling back to network WITHOUT persisting",
+                    stock_code, type(e).__name__, e,
+                )
         return self._fetch_network(stock_code, days, providers, as_of, min_rows)
 
     def _fetch_with_store(self, stock_code, days, providers, as_of, min_rows=None):

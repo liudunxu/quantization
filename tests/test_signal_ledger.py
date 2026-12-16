@@ -44,6 +44,30 @@ class TestAggregate(unittest.TestCase):
         entry = aggregate(recs)["rsi"]["h5"]
         self.assertEqual(entry["n"], 29)
         self.assertIsNone(entry["hit_rate"])
+    def test_interval_uses_signal_dates_as_effective_sample(self):
+        from scripts.signal_ledger import _wilson_ci
+        # 300 opinions but only 5 signal dates: same-day calls are correlated,
+        # so the interval must not pretend to 300 independent observations.
+        recs = []
+        for i in range(5):
+            date = f"2026-01-0{i + 1}"
+            recs += [("ma", 1, 1, 0.02, date)] * 30 + [("ma", 1, 1, -0.02, date)] * 30
+        entry = aggregate(recs)["ma"]["h1"]
+        self.assertEqual(entry["n"], 300)
+        self.assertEqual(entry["sessions"], 5)
+        self.assertEqual(entry["hit_rate"], 0.5)
+        pooled = _wilson_ci(150, 300)
+        width = entry["hit_rate_ci95"][1] - entry["hit_rate_ci95"][0]
+        self.assertGreater(width, (pooled[1] - pooled[0]) * 3)
+        self.assertLess(entry["hit_rate_ci95"][0], 0.25)
+        self.assertGreater(entry["hit_rate_ci95"][1], 0.75)
+
+    def test_records_without_dates_fall_back_to_opinion_count(self):
+        recs = [("ma", 1, 1, 0.02)] * 50 + [("ma", 1, 1, -0.02)] * 50
+        entry = aggregate(recs)["ma"]["h1"]
+        self.assertIsNone(entry["sessions"])
+        self.assertAlmostEqual(entry["hit_rate_ci95"][0], 0.404, places=3)
+
     def test_edge_is_measured_against_best_constant_baseline(self):
         recs = [("ma", 1, 1, 0.02)] * 10 + [("ma", 1, 1, -0.02)] * 20
         entry = aggregate(recs)["ma"]["h1"]
@@ -62,7 +86,7 @@ class TestEvaluate(unittest.TestCase):
                      "indicator": "ma", "direction": 1}]
         recs = list(evaluate(opinions, closes, horizons=(5,)))
         self.assertEqual(len(recs), 1)  # the last date has no forward window yet
-        key, h, direction, ret = recs[0]
+        key, h, direction, ret, scored_on = recs[0]
         self.assertEqual((key, h, direction), ("ma", 5, 1))
         self.assertAlmostEqual(ret, 105 / 100 - 1)
 
@@ -287,6 +311,39 @@ class TestReview(unittest.TestCase):
     def test_no_calls_returns_none(self):
         from scripts.review import build_review
         self.assertIsNone(build_review([], {}))
+
+    def test_rolling_summary_covers_recent_scorable_dates(self):
+        from scripts.review import build_review
+        dates = pd.bdate_range("2026-01-01", periods=8)
+        closes = {"X": pd.Series([100, 101, 102, 103, 104, 105, 106, 107],
+                                  index=dates, dtype=float)}
+        ops = [{"date": dates[i].strftime("%Y-%m-%d"), "code": "X",
+                "indicator": "_trend", "direction": 1} for i in (1, 3, 5)]
+        with mock.patch("scripts.scan.load_watchlist", return_value=["X"]):
+            r = build_review(ops, closes)
+        self.assertEqual(r["date"], dates[5].strftime("%Y-%m-%d"))
+        self.assertEqual([x["date"] for x in r["rolling"]],
+                         [dates[i].strftime("%Y-%m-%d") for i in (5, 3, 1)])
+        self.assertEqual(r["rolling_summary"]["days"], 3)
+        self.assertEqual(r["rolling_summary"]["n"], 3)
+        self.assertEqual(r["rolling_summary"]["hits"], 3)
+        self.assertEqual(r["out_of_watchlist"], 0)
+
+    def test_dropped_symbol_is_reported_apart_from_missing_data(self):
+        from scripts.review import build_review
+        dates = pd.bdate_range("2026-01-01", periods=4)
+        # Y left the watchlist, so its bars are never refreshed again.
+        closes = {"X": pd.Series([100, 101, 102, 103], index=dates, dtype=float)}
+        d = dates[1].strftime("%Y-%m-%d")
+        ops = [{"date": d, "code": "X", "indicator": "_trend", "direction": 1},
+               {"date": d, "code": "Y", "indicator": "_trend", "direction": 1}]
+        with mock.patch("scripts.scan.load_watchlist", return_value=["X"]):
+            r = build_review(ops, closes)
+        self.assertEqual(r["emitted"], 2)
+        self.assertEqual(r["scored"], 1)
+        self.assertEqual(r["missing"], 1)
+        self.assertEqual(r["out_of_watchlist"], 1)
+        self.assertEqual(r["rolling_summary"]["out_of_watchlist"], 1)
 
 
 class TestLiveOnlyStats(unittest.TestCase):

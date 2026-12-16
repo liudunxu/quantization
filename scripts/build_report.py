@@ -186,7 +186,12 @@ def _coverage(rows, regime, review):
     r = (review or {}).get("review") or {}
     emitted = int(r.get("emitted", 0) or 0)
     scored = int(r.get("scored", r.get("n", 0)) or 0)
-    ratio = scored / emitted if emitted else None
+    # Symbols dropped from the watchlist never get bars refreshed again, so
+    # their emitted opinions can never be scored. Counting them as missing
+    # data would flag the page as degraded forever.
+    out_of_watchlist = int(r.get("out_of_watchlist", 0) or 0)
+    scorable = max(emitted - out_of_watchlist, 0)
+    ratio = scored / scorable if scorable else None
     degraded = ((expected and len(rows) < expected)
                 or (ratio is not None and ratio < 0.8))
     return {
@@ -194,6 +199,8 @@ def _coverage(rows, regime, review):
         "results": len(rows),
         "review_emitted": emitted,
         "review_scored": scored,
+        "review_scorable": scorable,
+        "review_out_of_watchlist": out_of_watchlist,
         "review_coverage": round(ratio, 4) if ratio is not None else None,
         "degraded": bool(degraded),
     }
@@ -217,7 +224,14 @@ def action_summary(regime, review, coverage):
     status = "数据不完整" if coverage.get("degraded") else "研究模式"
     emitted = coverage.get("review_emitted", 0)
     scored = coverage.get("review_scored", 0)
-    coverage_text = f"复盘覆盖 {scored}/{emitted}" if emitted else "暂无复盘覆盖"
+    scorable = coverage.get("review_scorable", emitted)
+    dropped = coverage.get("review_out_of_watchlist", 0)
+    if emitted:
+        coverage_text = f"复盘覆盖 {scored}/{scorable}"
+        if dropped:
+            coverage_text += f"（另有 {dropped} 条已退出 watchlist）"
+    else:
+        coverage_text = "暂无复盘覆盖"
     data_dates = sorted({m.get("data_date") for m in markets.values() if m.get("data_date")})
     date_text = " / ".join(data_dates) if data_dates else "-"
     return (
@@ -369,7 +383,11 @@ def hit_rate_str(signal_stats, key):
     suffix = (f"，最好恒定向基准 {baseline:.0%}，差 {edge:+.1%}"
               if baseline is not None and edge is not None else "")
     ci = h1.get("hit_rate_ci95")
-    ci_text = f"，95%CI {ci[0]:.0%}–{ci[1]:.0%}" if ci else ""
+    sessions = h1.get("sessions")
+    # Same-day calls are correlated, so the interval uses signal dates as
+    # the effective sample size. Say so, or it reads as a tight bound.
+    scope = f"（按 {sessions} 个信号日）" if sessions else ""
+    ci_text = f"，95%CI{scope} {ci[0]:.0%}–{ci[1]:.0%}" if ci else ""
     return f"<div class='why'>实时记录 1 日命中率 {rate:.0%}（n={n}{ci_text}）{suffix}</div>"
 
 
@@ -484,6 +502,17 @@ def review_card(payload):
     coverage = f"评分覆盖 {r.get('scored', n)}/{r.get('emitted', n)}"
     if r.get("missing"):
         coverage += f"，{r['missing']} 条因缺数据未评分"
+    if r.get("out_of_watchlist"):
+        coverage += f"（其中 {r['out_of_watchlist']} 条已退出 watchlist，不再更新行情）"
+    rs = r.get("rolling_summary") or {}
+    rolling = ""
+    if rs.get("days", 0) > 1 and rs.get("hit_rate") is not None:
+        rolling = (
+            f"近 {rs['days']} 个可评分信号日合计 {rs['hits']}/{rs['n']} = "
+            f"{rs['hit_rate']:.0%}（覆盖 {rs.get('scored', rs['n'])}/"
+            f"{rs.get('emitted', rs['n'])}）。单日命中率波动很大，"
+            "多日合计仍只是研究口径。"
+        )
     groups = " · ".join(
         f"{side} {g['hits']}/{g['n']}，次日均值 {g['mean_actual']:+.2%}"
         for side in ("UP", "DOWN")
@@ -539,7 +568,9 @@ def review_card(payload):
         f"最近一次方向研究复盘 · {r['date']} · 收盘到收盘、未扣成本："
         f"{r['hits']}/{n} 命中{rate_str} · {coverage}</div>"
         f"<div style='font-size:12px;color:var(--muted);margin-bottom:6px'>{groups}</div>"
-        f"<div style='font-size:12px;color:var(--muted);margin-bottom:8px'>{execution}</div>"
+        + (f"<div style='font-size:12px;color:var(--muted);margin-bottom:6px'>{rolling}</div>"
+           if rolling else "")
+        + f"<div style='font-size:12px;color:var(--muted);margin-bottom:8px'>{execution}</div>"
         "<table><thead><tr><th>代码</th><th>名称</th><th>预测</th><th>次日实际</th><th>方向命中</th></tr></thead>"
         f"<tbody>{rows}</tbody></table>"
         f"<div style='font-size:12px;color:var(--muted);margin-top:6px'>{note}</div></div>"

@@ -148,24 +148,38 @@ def opinions_from_signals(rows):
     return out
 
 
-def _wilson_ci(hits, n):
-    """95% Wilson score interval for a binomial hit rate."""
+def _wilson_rate(p, n):
+    """95% Wilson interval for a rate observed over n independent trials."""
     if not n:
         return None
     z = 1.959963984540054
     z2 = z * z
-    p = hits / n
     denom = 1 + z2 / n
     center = (p + z2 / (2 * n)) / denom
     half = z * ((p * (1 - p) / n + z2 / (4 * n * n)) ** 0.5) / denom
     return [round(max(0.0, center - half), 4), round(min(1.0, center + half), 4)]
 
 
+def _wilson_ci(hits, n):
+    """95% Wilson score interval for a binomial hit rate."""
+    return _wilson_rate(hits / n, n) if n else None
+
+
 def aggregate(records, min_samples=MIN_SAMPLES):
-    """records: iterable of (indicator, horizon, direction, forward_return)."""
+    """records: iterable of (indicator, horizon, direction, forward_return[, date]).
+
+    When a signal date is present the interval is cluster-aware: calls
+    emitted on the same date are highly correlated, so one date is one
+    independent observation and the effective sample size is the number
+    of dates, not the opinion count. Without dates it falls back to the
+    per-opinion Wilson interval.
+    """
     buckets = {}
-    for key, h, direction, ret in records:
-        b = buckets.setdefault((key, h), {"n": 0, "hit": 0, "up": 0, "down": 0})
+    for rec in records:
+        key, h, direction, ret = rec[:4]
+        date = rec[4] if len(rec) > 4 else None
+        b = buckets.setdefault((key, h), {"n": 0, "hit": 0, "up": 0, "down": 0,
+                                         "dates": set()})
         b["n"] += 1
         if ret > 0:
             b["up"] += 1
@@ -173,6 +187,8 @@ def aggregate(records, min_samples=MIN_SAMPLES):
             b["down"] += 1
         if ret != 0 and (ret > 0) == (direction > 0):
             b["hit"] += 1
+        if date is not None:
+            b["dates"].add(date)
     out = {}
     for (key, h), b in buckets.items():
         entry = out.setdefault(key, {"name": INDICATORS.get(key, {}).get("name", key),
@@ -186,10 +202,13 @@ def aggregate(records, min_samples=MIN_SAMPLES):
         baseline_up = round(up_raw, 4) if enough else None
         baseline_down = round(down_raw, 4) if enough else None
         best_baseline = round(best_raw, 4) if enough else None
+        sessions = len(b["dates"])
         entry[f"h{h}"] = {
             "n": b["n"],
+            "sessions": sessions or None,
             "hit_rate": hit_rate,
-            "hit_rate_ci95": _wilson_ci(b["hit"], b["n"]) if enough else None,
+            "hit_rate_ci95": (_wilson_rate(hit_raw, sessions or b["n"])
+                                if enough else None),
             "baseline_up": baseline_up,
             "baseline_down": baseline_down,
             "best_baseline": best_baseline,
@@ -212,7 +231,7 @@ def evaluate(opinions, closes, horizons=HORIZONS):
             if idx + h < len(s):
                 ret = float(s.iloc[idx + h] / s.iloc[idx] - 1)
                 if pd.notna(ret):
-                    yield o["indicator"], h, o["direction"], ret
+                    yield o["indicator"], h, o["direction"], ret, o["date"]
 
 
 def cmd_record(args):

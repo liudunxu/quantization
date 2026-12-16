@@ -19,6 +19,7 @@ slice of 100k+ opinions.
 
 import json
 import logging
+import math
 import os
 import time
 import urllib.error
@@ -50,7 +51,10 @@ def _req(method, path, body=None, retries=2,
     for attempt in range(retries + 1):
         req = urllib.request.Request(
             f"{BASE}/rest/v1/{path}", method=method,
-            data=json.dumps(body).encode() if body is not None else None,
+            # allow_nan=False: a bare NaN/Infinity token is not valid JSON,
+            # so PostgREST rejects the whole chunk with 400. Failing here
+            # names the real cause instead of looking like a store outage.
+            data=json.dumps(body, allow_nan=False).encode() if body is not None else None,
             headers=headers,
         )
         try:
@@ -139,16 +143,37 @@ def save_snapshot(kind, payload, date=None):
     return upsert_rows("snapshots", [{"date": date, "kind": kind, "payload": payload}])
 
 
+BAR_FIELDS = ("open", "high", "low", "close", "volume")
+
+
 def upsert_bars(code, df, source="unknown"):
-    """Idempotent upsert keyed on (code, date)."""
+    """Idempotent upsert keyed on (code, date).
+
+    Rows whose OHLCV cannot be represented in JSON (NaN/inf, or a value
+    that is not a number at all) are dropped before the write and logged.
+    One such bar would otherwise make PostgREST reject the entire chunk,
+    and the caller used to swallow that failure and fall back to an
+    unpersisted network fetch — leaving the store one session behind.
+    """
     if df is None or df.empty:
         return 0
-    recs = []
+    recs, dropped = [], []
     for _, r in df.iterrows():
-        recs.append({
-            "code": code, "date": pd.to_datetime(r["date"]).strftime("%Y-%m-%d"),
-            "open": float(r["open"]), "high": float(r["high"]),
-            "low": float(r["low"]), "close": float(r["close"]),
-            "volume": float(r["volume"]), "source": source,
-        })
+        try:
+            date = pd.to_datetime(r["date"]).strftime("%Y-%m-%d")
+            values = {f: float(r[f]) for f in BAR_FIELDS}
+        except (KeyError, TypeError, ValueError) as e:
+            dropped.append(f"<{type(e).__name__}>")
+            continue
+        if not all(math.isfinite(v) for v in values.values()):
+            dropped.append(date)
+            continue
+        recs.append({"code": code, "date": date, **values, "source": source})
+    if dropped:
+        logger.warning(
+            "upsert_bars %s: dropped %d unusable row(s) (%s)",
+            code, len(dropped), ", ".join(dropped[:5]),
+        )
+    if not recs:
+        return 0
     return upsert_rows(TABLE, recs)
