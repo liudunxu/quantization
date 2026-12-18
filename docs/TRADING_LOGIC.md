@@ -200,7 +200,9 @@ flowchart LR
   已知历史结果，回放会引入未来信息。`news` 每日最多判断 10 条公司公告的重要性和影响方向，写入
   `news_decisions.json` 与 Supabase `snapshots(kind=news_decisions)`，不进入 ML 特征或交易信号。
   两条路径均使用免费额度检查、备用 Key、连续 3 次失败停止和读穿缓存；无 Key、无模型、额度耗尽或
-  API 异常均退出 0，不阻塞每日报告。
+  API 异常均退出 0，不阻塞每日报告。每日页以默认折叠的「AI 决策研究」卡展示本次影子方向、
+  1 日评分样本/命中率/基线超额及公告重要性，`api.json` 同步提供 `decisions`、`decision_stats`、
+  `news_decisions`；缺少可选文件时不显示卡片。
 - **昨日复盘 + 可执行模拟**（`scripts/review.py`，同一趟开盘前运行）：台账里额外记录页面主信号
   （`indicator="_trend"`），复盘取**最近一个已有结果的日期**；收盘到收盘命中率单独保留为研究口径，
   并披露 `emitted/scored/missing` 和按市场、UP/DOWN 分组结果。

@@ -142,6 +142,64 @@ class TestReportApi(unittest.TestCase):
         self.assertIn("AI 市场点评（可选）", html)
         self.assertIn("<details class='card'", html)
 
+    def test_decision_research_card_and_api(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            signals = d / "signals.json"
+            signals.write_text(json.dumps([{
+                "stock_code": "0700.HK", "stock_name": "腾讯控股", "direction": "UP",
+            }]), encoding="utf-8")
+            decisions = d / "decisions.json"
+            decisions.write_text(json.dumps({
+                "model": "decider:free", "session": "2026-12-18", "items": [{
+                    "code": "0700.HK", "direction": "UP", "probability_up": 0.8,
+                    "target_date": "2026-12-21",
+                }],
+            }), encoding="utf-8")
+            stats = d / "decision_stats.json"
+            stats.write_text(json.dumps({
+                "min_samples": 30, "indicators": {"_decider": {"h1": {
+                    "n": 30, "hit_rate": 0.6, "edge_vs_best_baseline": 0.05, "sessions": 3,
+                }}},
+            }), encoding="utf-8")
+            news = d / "news_decisions.json"
+            news.write_text(json.dumps({"items": [{
+                "date": "2026-12-18", "code": "0700.HK",
+                "title": "<script>alert(1)</script> 回购公告", "material": True,
+                "material_probability": 0.9, "impact": "positive",
+            }]}), encoding="utf-8")
+            out = d / "site"
+            argv = ["build_report.py", str(signals), str(out)]
+            argv += [str(d / f"missing-{i}.json") for i in range(7)]
+            argv += [str(decisions), str(stats), str(news)]
+            with mock.patch.object(sys, "argv", argv):
+                build_report.main()
+            page = (out / "index.html").read_text(encoding="utf-8")
+            api = json.loads((out / "api.json").read_text(encoding="utf-8"))
+        self.assertIn("AI 决策研究（影子）", page)
+        self.assertIn("影子 1 条", page)
+        self.assertIn("已评分 30/30", page)
+        self.assertIn("命中率 60.0%", page)
+        self.assertIn("相对最好恒定基线 +5.0%", page)
+        self.assertIn("腾讯控股", page)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt; 回购公告", page)
+        self.assertNotIn("<script>alert(1)</script>", page)
+        self.assertEqual(api["decisions"]["model"], "decider:free")
+        self.assertEqual(api["decision_stats"]["indicators"]["_decider"]["h1"]["n"], 30)
+        self.assertEqual(len(api["news_decisions"]["items"]), 1)
+
+    def test_decision_research_pending_sample_progress(self):
+        decisions = {"model": "m", "session": "2026-12-18", "items": [{
+            "code": "X", "direction": "DOWN", "probability_up": 0.4,
+            "target_date": "2026-12-21",
+        }]}
+        card = build_report.decision_research_card(
+            decisions, {"min_samples": 30, "indicators": {}}, None, [],
+        )
+        self.assertIn("已评分 0/30", card)
+        self.assertIn("样本不足或尚未到期", card)
+        self.assertIn("不是已验证胜率", card)
+
 
 class TestStaleAnchor(unittest.TestCase):
     def test_lagging_rows_marked_against_freshest(self):

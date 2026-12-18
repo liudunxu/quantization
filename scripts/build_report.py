@@ -97,6 +97,7 @@ TEMPLATE = """<!DOCTYPE html>
   {regime}
   {review}
   {commentary}
+  {decision_research}
   <div class="card">
     {table}
   </div>
@@ -606,9 +607,89 @@ def commentary_card(c):
     )
 
 
+def decision_research_card(decisions, decision_stats, news_decisions, rows):
+    items = (decisions or {}).get("items") or []
+    news_items = (news_decisions or {}).get("items") or []
+    stats = (((decision_stats or {}).get("indicators") or {}).get("_decider") or {}).get("h1") or {}
+    if not items and not news_items and not stats and not decision_stats:
+        return ""
+
+    names = {row.get("stock_code"): row.get("stock_name") for row in rows}
+    sections, summary = [], []
+    scored = stats.get("n") or 0
+    min_samples = (decision_stats or {}).get("min_samples", 30)
+    if decision_stats is not None:
+        summary.append(f"已评分 {scored}/{min_samples}")
+    if items or decision_stats:
+        progress = f"1 日已评分 {scored} 条，公布门槛 {min_samples} 条"
+        if stats.get("hit_rate") is not None:
+            progress += f"；命中率 {stats['hit_rate']:.1%}"
+            if stats.get("edge_vs_best_baseline") is not None:
+                progress += f"，相对最好恒定基线 {stats['edge_vs_best_baseline']:+.1%}"
+            if stats.get("sessions") is not None:
+                progress += f"，覆盖 {stats['sessions']} 个信号日"
+        else:
+            progress += "；样本不足或尚未到期，暂不公布命中率"
+        content = [f"<div class='legend'>{html.escape(progress)}</div>"]
+        if items:
+            up = sum(item.get("direction") == "UP" for item in items)
+            down = sum(item.get("direction") == "DOWN" for item in items)
+            summary.insert(0, f"影子 {len(items)} 条")
+            model = html.escape(str((decisions or {}).get("model") or "-"))
+            content.append(
+                f"<div class='legend'>模型 {model} · 信号日 {html.escape(str((decisions or {}).get('session') or '-'))}"
+                f" · UP {up} / DOWN {down}。P(涨) 是模型输出，不是已验证胜率；影子观点不参与主信号。</div>"
+            )
+            body = []
+            for item in sorted(items, key=lambda x: x.get("probability_up") or 0, reverse=True):
+                code = str(item.get("code") or "")
+                name = names.get(code) or STOCK_NAMES.get(code) or code
+                direction = item.get("direction") or "NEUTRAL"
+                body.append(
+                    f"<tr><td>{html.escape(code)}</td><td class='name'>{html.escape(str(name))}</td>"
+                    f"<td class='{html.escape(direction)}'>{html.escape(direction)}</td>"
+                    f"<td>{item['probability_up']:.1%}</td>"
+                    f"<td>{html.escape(str(item.get('target_date') or '-'))}</td></tr>"
+                )
+            content.append(
+                "<table><thead><tr><th>代码</th><th>名称</th><th>影子方向</th><th>P(涨)</th>"
+                f"<th>目标日</th></tr></thead><tbody>{''.join(body)}</tbody></table>"
+            )
+        sections.append("".join(content))
+    if news_items:
+        material = sum(bool(item.get("material")) for item in news_items)
+        summary.append(f"公告 {len(news_items)} 条")
+        body = []
+        impact_labels = {"positive": "偏正面", "negative": "偏负面", "neutral": "中性"}
+        impact_classes = {"positive": "UP", "negative": "DOWN", "neutral": "NEUTRAL"}
+        for item in news_items:
+            impact = item.get("impact") or "neutral"
+            probability = item.get("material_probability") or 0
+            material_text = "重要" if item.get("material") else "常规"
+            body.append(
+                f"<tr><td>{html.escape(str(item.get('date') or '-'))}</td>"
+                f"<td>{html.escape(str(item.get('code') or '-'))}</td>"
+                f"<td>{html.escape(str(item.get('title') or '-'))}</td>"
+                f"<td>{material_text}（{probability:.1%}）</td>"
+                f"<td class='{impact_classes.get(impact, 'NEUTRAL')}'>"
+                f"{impact_labels.get(impact, '中性')}</td></tr>"
+            )
+        sections.append(
+            f"<div class='legend' style='margin-top:14px'>公告重要性：重要 {material} / {len(news_items)} 条；"
+            "括号内为模型判断的重要概率，只作事件审计，不进入交易信号。</div>"
+            "<table><thead><tr><th>日期</th><th>代码</th><th>公告</th><th>重要性</th><th>影响</th>"
+            f"</tr></thead><tbody>{''.join(body)}</tbody></table>"
+        )
+    return (
+        "<details class='card' style='margin-bottom:16px'>"
+        f"<summary style='font-size:13px;color:var(--muted)'>AI 决策研究（影子） · {' · '.join(summary)}</summary>"
+        f"<div style='margin-top:10px'>{''.join(sections)}</div></details>"
+    )
+
+
 def build(rows, generated, target, regime=None, commentary=None, signal_stats=None,
           review=None, hk_gap=None, etf_volume=None, reference=None, calendar=None,
-          scan_failed=False):
+          decisions=None, decision_stats=None, news_decisions=None, scan_failed=False):
     if not rows:
         if scan_failed:
             table = (
@@ -704,6 +785,8 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                            action=action_summary(regime, review, coverage),
                            regime=regime_card(regime),
                            commentary=commentary_card(commentary),
+                           decision_research=decision_research_card(
+                               decisions, decision_stats, news_decisions, rows),
                            review=review_card(review),
                            hk_gap=hk_gap_card(hk_gap),
                            etf_volume=etf_volume_card(etf_volume),
@@ -770,10 +853,29 @@ def main():
             calendar = json.loads(Path(sys.argv[9]).read_text(encoding="utf-8"))
         except Exception as e:
             print(f"warning: could not read calendar ({e})", file=sys.stderr)
+    decisions = None
+    if len(sys.argv) >= 11:
+        try:
+            decisions = json.loads(Path(sys.argv[10]).read_text(encoding="utf-8"))
+        except Exception as e:
+            print(f"warning: could not read decisions ({e})", file=sys.stderr)
+    decision_stats = None
+    if len(sys.argv) >= 12:
+        try:
+            decision_stats = json.loads(Path(sys.argv[11]).read_text(encoding="utf-8"))
+        except Exception as e:
+            print(f"warning: could not read decision stats ({e})", file=sys.stderr)
+    news_decisions = None
+    if len(sys.argv) >= 13:
+        try:
+            news_decisions = json.loads(Path(sys.argv[12]).read_text(encoding="utf-8"))
+        except Exception as e:
+            print(f"warning: could not read news decisions ({e})", file=sys.stderr)
     coverage = _coverage(rows, regime, review)
     (out_dir / "index.html").write_text(
         build(rows, generated, target, regime, commentary, signal_stats, review,
-              hk_gap, etf_volume, reference, calendar, scan_failed=not scan_ok),
+              hk_gap, etf_volume, reference, calendar, decisions, decision_stats,
+              news_decisions, scan_failed=not scan_ok),
         encoding="utf-8"
     )
     share = Path(__file__).parent.parent / "assets" / "share.png"
@@ -792,7 +894,8 @@ def main():
                     "signal_stats": signal_stats,
                     "review": (review or {}).get("review"),
                     "hk_gap": hk_gap, "etf_volume": etf_volume,
-                    "calendar": calendar,
+                    "calendar": calendar, "decisions": decisions,
+                    "decision_stats": decision_stats, "news_decisions": news_decisions,
                     "results": rows}, ensure_ascii=False),
         encoding="utf-8",
     )
@@ -803,7 +906,7 @@ def main():
         for kind, payload in (("regime", regime), ("commentary", commentary),
                               ("signal_stats", signal_stats), ("review", review),
                               ("hk_gap", hk_gap), ("etf_volume", etf_volume),
-                              ("calendar", calendar)):
+                              ("calendar", calendar), ("decision_stats", decision_stats)):
             try:
                 save_snapshot(kind, payload, date=day)
             except Exception as e:

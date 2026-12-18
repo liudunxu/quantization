@@ -35,7 +35,7 @@ supabase/            # Supabase 建表与索引 SQL
 |------|---------|
 | `scripts/predict.py` | 预测 + HTTP API + Web UI |
 | `scripts/scan.py` | 每日扫描 watchlist |
-| `scripts/build_report.py` | 静态每日信号页（趋势排序 + 市场状态横幅） |
+| `scripts/build_report.py` | 静态每日信号页（趋势排序 + 市场状态 + 决策研究卡） |
 | `scripts/market_regime.py` | 市场状态 + 建议仓位（等权篮子趋势风控） |
 | `scripts/llm_decisions.py` | OpenRouter 决策模型：影子方向台账 + 公告重要性研究 |
 | `scripts/prediction_strategies.py` | 个股/市场预测策略配置 |
