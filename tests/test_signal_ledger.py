@@ -380,6 +380,24 @@ class TestLiveOnlyStats(unittest.TestCase):
         self.assertEqual(payload["indicators"]["ma"]["h1"]["n"], 1)
         self.assertEqual(payload["live_indicators"], payload["indicators"])
 
+    def test_shadow_stats_are_separate_from_live_indicators(self):
+        from scripts import signal_ledger as sl
+        dates = pd.bdate_range("2026-01-01", periods=3)
+        shadow = {"date": dates[0].strftime("%Y-%m-%d"), "code": "X",
+                  "indicator": "_decider", "direction": 1, "source": "shadow"}
+        bars = pd.DataFrame({"date": dates, "close": [100.0, 110.0, 120.0]})
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(sl, "load_opinions", return_value=[shadow]) as load, \
+             mock.patch.object(sl, "fetch_stock_data", return_value=bars):
+            out = Path(tmp) / "stats.json"
+            sl.cmd_stats(argparse.Namespace(out=str(out), days=400, live_only=False,
+                                            source="shadow"))
+            payload = json.loads(out.read_text(encoding="utf-8"))
+        load.assert_called_once_with(source="shadow")
+        self.assertEqual(payload["scope"], "shadow")
+        self.assertEqual(payload["indicators"]["_decider"]["h1"]["n"], 1)
+        self.assertEqual(payload["live_indicators"], {})
+
 
 class TestMigrate(unittest.TestCase):
     def _ledger(self, tmp):

@@ -16,6 +16,7 @@
 ## 当前结论
 
 - **ML 已从方向路径移除**：实测对单股方向无优势，且重训成本高。
+- OpenRouter 决策模型只做**影子方向和公告重要性研究**，不参与线上信号；影子样本达标前不宣称准确率提升。
 - **A 股逐股“7 选 1 最佳规则”已移除**：全量前缀 walk-forward 中，混合规则命中率 50.81%，低于固定 MA50 的 50.91%，方向收益也更低。
 - 单股方向统一为 **价格 vs 自身 MA50**；页面显示真实 MA50 偏离，不把 `confidence` 当上涨概率。
 - 更值得跟踪的是 **宽基 ETF / watchlist 篮子趋势风控**：趋势仓位 + 波动率目标 + A 股 ETF 放量覆盖。
@@ -32,7 +33,7 @@
 - 新鲜度之外检查历史充足度；按市场固定本次运行数据水位，避免跨收盘混入未验证盘中日 K。
 - 禁止未来函数；缓存、指数和原始价格均按已完成交易日裁剪。
 - 免 Key 公共数据：巨潮 A/H 公司公告用于事件审计与点评；HKMA HIBOR/银行体系总结余仅作港股研究上下文。
-- Supabase `api_cache` 读穿缓存覆盖公告、新闻、HKMA、免费模型列表和点评，减少重复 API 调用。
+- Supabase `api_cache` 读穿缓存覆盖公告、新闻、HKMA、免费模型列表、点评和决策判断，减少重复 API 调用。
 
 ### 信号与研究
 
@@ -40,6 +41,7 @@
 - 组合：等权篮子 MA50 趋势仓位、波动率目标、A 股 ETF 放量覆盖；宽基 ETF 单独列为研究篮子。
 - `execution_research`：次日开盘调仓、按仓位变化扣费、买入持有对比、Sharpe、最大回撤、换仓和前后半段拆分。
 - 港股 ADR 跳空和日历效应仅作研究展示；跳空不能用于当日建仓。
+- OpenRouter Decisions：每日随机最多 30 只影子方向、最多 10 条公告重要性；独立评分和留存，不改变交易信号。
 
 ### 复盘与防过拟合
 
@@ -84,6 +86,12 @@ uv run python scripts/signal_ledger.py record --signals signals.json
 uv run python scripts/signal_ledger.py stats --live-only --out signal_stats.json
 uv run python scripts/signal_ledger.py stats --out signal_stats_full.json
 
+# OpenRouter 决策模型：影子方向 / 公告重要性 / 影子独立评分
+uv run python scripts/llm_decisions.py shadow --signals signals.json \
+  --regime market_regime.json --out decisions.json
+uv run python scripts/llm_decisions.py news --out news_decisions.json
+uv run python scripts/signal_ledger.py stats --source shadow --out decision_stats.json
+
 # 生成静态每日信号页
 uv run python scripts/build_report.py signals.json site/ market_regime.json
 ```
@@ -113,8 +121,9 @@ uv run python scripts/build_report.py signals.json site/ market_regime.json
 2. 刷新 3 只放量覆盖 ETF；
 3. 后续步骤固定数据水位并只读 Supabase；
 4. 计算篮子状态和开盘执行回溯；
-5. 记录实时观点、计算基线/区间、复盘可执行收益；
-6. 生成静态页与 `api.json` 并发布 Pages。
+5. 可选采集决策模型影子观点和公告重要性，并保存研究产物；
+6. 记录实时观点、计算基线/区间、复盘可执行收益；
+7. 生成静态页与 `api.json` 并发布 Pages。
 
 手动触发：
 

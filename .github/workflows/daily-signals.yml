@@ -124,6 +124,25 @@ jobs:
           python scripts/llm_commentary.py \
             --signals signals.json --regime market_regime.json --out commentary.json || true
         continue-on-error: true
+      - name: Decision-model research (optional)
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_API_KEY_2: ${{ secrets.OPENROUTER_API_KEY_2 }}
+          OPENROUTER_DECISION_MODEL: ${{ vars.OPENROUTER_DECISION_MODEL }}
+        run: |
+          python scripts/llm_decisions.py shadow \
+            --signals signals.json --regime market_regime.json --out decisions.json
+          python scripts/llm_decisions.py news --out news_decisions.json
+          python scripts/signal_ledger.py stats --source shadow --out decision_stats.json
+        continue-on-error: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: decision-research-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            decisions.json
+            news_decisions.json
+            decision_stats.json
+          if-no-files-found: ignore
       - name: Signal ledger (record opinions + measured hit rates)
         run: |
           python scripts/signal_ledger.py record --signals signals.json

@@ -13,6 +13,7 @@ Commands:
              --market hk --purge                re-do one market's replay rows
     stats    --out signal_stats.json         evaluate completed windows, aggregate
              --live-only                      daily fast path: live rows only
+             --source shadow                  decision-model research rows only
     migrate  --source live                    re-seed Supabase from a local JSONL
 
 A rule's replayed output is deterministic research, not proof of what was
@@ -327,7 +328,8 @@ def cmd_migrate(args):
 
 def cmd_stats(args):
     live_only = getattr(args, "live_only", False)
-    opinions = load_opinions(source="live") if live_only else load_opinions()
+    source = getattr(args, "source", None) or ("live" if live_only else None)
+    opinions = load_opinions(source=source) if source else load_opinions()
     if not opinions:
         print("ledger empty; run record/backfill first", file=sys.stderr)
         Path(args.out).write_text(json.dumps({"indicators": {}}, ensure_ascii=False),
@@ -344,8 +346,8 @@ def cmd_stats(args):
         except Exception as e:
             print(f"  skip {c}: {str(e)[:60]}", file=sys.stderr)
     stats = aggregate(evaluate(opinions, closes))
-    if live_only:
-        live_stats = stats
+    if source:
+        live_stats = stats if source == "live" else {}
     else:
         live_opinions = [o for o in opinions if (o.get("source") or "unknown") == "live"]
         live_stats = aggregate(evaluate(live_opinions, closes))
@@ -359,7 +361,7 @@ def cmd_stats(args):
     Path(args.out).write_text(json.dumps({
         "generated": datetime.now(cst).strftime("%Y-%m-%d %H:%M"),
         "min_samples": MIN_SAMPLES, "horizons": list(HORIZONS),
-        "scope": "live" if live_only else "all",
+        "scope": source or "all",
         "opinions": len(opinions), "sources": sources, "indicators": stats,
         "live_indicators": live_stats,
     }, ensure_ascii=False), encoding="utf-8")
@@ -382,6 +384,8 @@ def main():
     p.add_argument("--days", type=int, default=400)
     p.add_argument("--live-only", action="store_true",
                    help="skip replay rows; daily reports use this faster live-only scope")
+    p.add_argument("--source", choices=("live", "replay", "shadow"),
+                   help="score only one opinion source")
     p = sub.add_parser("migrate")
     p.add_argument("--source", choices=("live", "replay", "all"), default="live")
     p.add_argument("--path", default=str(LEDGER))

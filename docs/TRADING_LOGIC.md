@@ -1,7 +1,7 @@
 # 交易逻辑说明（当前最新）
 
 > 本文档描述**实际生效逻辑**：两条产品链路（交互应用 + 每日信号页）及其训练/特征上下游，
-> 含关键参数与实测结论。代码为准；本文与 `configs/config.yaml` 同步。最后更新：2026-12-16。
+> 含关键参数与实测结论。代码为准；本文与 `configs/config.yaml` 同步。最后更新：2026-12-18。
 >
 > 范围：回测引擎、规则策略、组合账本与研究脚本已从仓库移除（历史结论见 §8，
 > 需要复现时从 git 历史取回）。
@@ -59,9 +59,10 @@ flowchart TD
   `time_range="week"`，避免仅靠「今日」关键词带回旧闻；搜索结果仍需结合来源判断，不进入交易信号。
 - **API 读穿缓存**（`src/data_providers/api_cache.py` + Supabase `api_cache`）：优先读取未过期 JSON，
   miss/过期才请求外部 API 并写回；缓存读写失败均降级为直接请求。TTL：CNINFO 12h、Tavily/Finnhub 6h、
-  HKMA 24h、OpenRouter 免费模型列表 1h、点评 24h。点评缓存键为模型列表+prompt+推理设置的 SHA-256，
-  仅正文 ≥40 字才缓存；空公告列表也缓存以避免重复查询。OpenRouter `/key` 实时额度不缓存；额度耗尽时
-  仍可使用未过期的点评缓存，缓存 miss 才停止生成。
+  HKMA 24h、OpenRouter 免费文本/决策模型列表 1h、点评与影子判断 24h、公告重要性判断 7 天。
+  点评缓存键为模型列表+prompt+推理设置的 SHA-256，决策缓存键为模型+state+questions 的 SHA-256；
+  仅正文 ≥40 字才缓存点评，失败或拒答的判断不缓存；空公告列表也缓存以避免重复查询。
+  OpenRouter `/key` 实时额度不缓存；额度耗尽时仍可使用未过期的点评缓存，缓存 miss 才停止生成。
 
 ### 特征（`src/features/`，约 200+ 维）
 - 技术：均线/RSI/MACD/布林/ATR/ADX/KDJ/MFI/CCI/形态/量价…
@@ -190,6 +191,16 @@ flowchart LR
   不下载或评分 replay，输出 `scope="live"`，此时 `indicators` 与 `live_indicators` 相同。
   手动运行不带该参数的 `stats` 仍保留实时+回放完整统计（`scope="all"`）。
   `backfill` 是确定性历史重放（`source=replay`），不等于当日真实发过的观点。
+- **OpenRouter 决策模型研究**（`scripts/llm_decisions.py`）：通过 `POST /api/v1/decisions` 调用
+  零价、文本输入的 Decisions 模型；留空 `OPENROUTER_DECISION_MODEL` 时自动发现并探测候选模型。
+  `shadow` 每日从同一信号日按日期固定随机种子抽取最多 30 只股票，只发送公开价格、技术因素和篮子状态，
+  用 `noul` 询问目标日收盘是否高于信号日收盘；概率 >0.5 记 UP、<0.5 记 DOWN，等于 0.5 不记方向。
+  观点以 `indicator="_decider"`、`source="shadow"` 写入台账，可用 `stats --source shadow` 独立评分，
+  不改变页面方向，也不混入 `live_indicators`。只采集实时前向样本，不做历史回放——预训练模型可能
+  已知历史结果，回放会引入未来信息。`news` 每日最多判断 10 条公司公告的重要性和影响方向，写入
+  `news_decisions.json` 与 Supabase `snapshots(kind=news_decisions)`，不进入 ML 特征或交易信号。
+  两条路径均使用免费额度检查、备用 Key、连续 3 次失败停止和读穿缓存；无 Key、无模型、额度耗尽或
+  API 异常均退出 0，不阻塞每日报告。
 - **昨日复盘 + 可执行模拟**（`scripts/review.py`，同一趟开盘前运行）：台账里额外记录页面主信号
   （`indicator="_trend"`），复盘取**最近一个已有结果的日期**；收盘到收盘命中率单独保留为研究口径，
   并披露 `emitted/scored/missing` 和按市场、UP/DOWN 分组结果。
