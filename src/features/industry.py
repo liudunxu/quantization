@@ -1,5 +1,6 @@
 """Industry features extractor."""
 
+import logging
 from typing import Optional
 
 import numpy as np
@@ -8,6 +9,8 @@ import yfinance as yf
 
 from ..utils.cache import FeatureCache
 from .base import BaseFeatureExtractor
+
+logger = logging.getLogger(__name__)
 
 
 class IndustryFeatures(BaseFeatureExtractor):
@@ -32,7 +35,8 @@ class IndustryFeatures(BaseFeatureExtractor):
             info = ticker.info
             sector = info.get("sector", None)
             industry = info.get("industry", None)
-        except Exception:
+        except Exception as e:
+            logger.warning(f"Failed to fetch industry info for {stock_code}: {str(e)[:80]}")
             return pd.DataFrame()
 
         if not sector:

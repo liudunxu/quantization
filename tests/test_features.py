@@ -266,6 +266,16 @@ class TestProviderSpecificCalls(unittest.TestCase):
         ticker.assert_called_once_with("600000.SS")
         self.assertTrue(out.empty)
 
+    def test_industry_failure_names_the_stock(self):
+        from src.features.industry import IndustryFeatures
+        with mock.patch("src.features.industry.yf.Ticker",
+                        side_effect=RuntimeError("HTTP Error 401")):
+            with self.assertLogs("src.features.industry", level="WARNING") as logs:
+                out = IndustryFeatures().extract("600000.SH")
+        self.assertTrue(out.empty)
+        self.assertIn("600000.SH", logs.output[0])
+        self.assertIn("HTTP Error 401", logs.output[0])
+
     def test_non_stock_does_not_call_a_share_dividend_api(self):
         from src.features.company_events import CompanyEventsFeatures
         events = CompanyEventsFeatures()
