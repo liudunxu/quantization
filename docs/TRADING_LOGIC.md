@@ -201,9 +201,9 @@ flowchart LR
   已知历史结果，回放会引入未来信息。`news` 每日最多判断 10 条公司公告的重要性和影响方向，写入
   `news_decisions.json` 与 Supabase `snapshots(kind=news_decisions)`，不进入 ML 特征或交易信号。
   两条路径均使用免费额度检查、备用 Key、连续 3 次失败停止和读穿缓存；无 Key、无模型、额度耗尽或
-  API 异常均退出 0，不阻塞每日报告。LLM 供应商按 failover 链选择：DeepSeek（`DEEPSEEK_API_KEY`，
-  付费主力）→ MiniMax（`MINIMAX_API_KEY`，需按量计费 key；M Plan 的 `sk-cp-` 仅限编码工具，不进
-  每日任务）→ OpenRouter 免费模型。DeepSeek/MiniMax 没有 `/decisions` 接口，影子与公告改用 JSON
+  API 异常均退出 0，不阻塞每日报告。LLM 供应商按 failover 链选择：MiniMax 托管的 DeepSeek-Flash
+  （`MINIMAX_API_KEY`，先用订阅额度）→ DeepSeek 官方 API（`DEEPSEEK_API_KEY`，按量计费）→
+  OpenRouter 免费模型；MiniMax 的 M Plan 额度用尽（429）时自动落到 DeepSeek 官方 API。DeepSeek/MiniMax 没有 `/decisions` 接口，影子与公告改用 JSON
   模式输出并在代码里校验概率区间与选项（DeepSeek 需关闭 thinking，否则推理耗尽 token 预算），
   AI 点评走同一链路。每日页以默认折叠的「AI 决策研究」卡展示本次影子方向、
   1 日评分样本/命中率/基线超额及公告重要性，`api.json` 同步提供 `decisions`、`decision_stats`、

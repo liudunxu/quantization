@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """OpenAI-compatible chat providers for the optional LLM steps, tried in order.
 
-Failover chain: DeepSeek (primary) -> MiniMax -> the free OpenRouter model the
-callers fall back to. A provider is used only when its key is set in the
-environment; keys never go into the repo, configs or logs.
+Failover chain: DeepSeek-Flash hosted on MiniMax (subscription quota first) ->
+DeepSeek's own API (pay-as-you-go) -> the free OpenRouter model the callers
+fall back to. A provider is used only when its key is set in the environment;
+keys never go into the repo, configs or logs.
 
 Note on MiniMax: an M Plan key (`sk-cp-...`) is meant for interactive coding
-tools and is rate-limited on 5-hour/weekly windows, so do not put one in the
-daily job. Use a pay-as-you-go key there.
+tools and is rate-limited on 5-hour/weekly windows, so its quota can run out;
+that is exactly when the next provider takes over.
 """
 
 import json
@@ -17,16 +18,16 @@ import urllib.request
 
 PROVIDERS = (
     {
+        "name": "minimax", "env": "MINIMAX_API_KEY", "model": "DeepSeek-Flash",
+        "url": "https://api.minimax.io/v1/chat/completions",
+        "json_extra": {},
+    },
+    {
         "name": "deepseek", "env": "DEEPSEEK_API_KEY", "model": "deepseek-flash",
         "url": "https://api.deepseek.com/chat/completions",
         # Flash reasons by default; the thinking tokens can eat the whole budget
         # and leave content empty, and a one-step judgement needs none.
         "json_extra": {"thinking": {"type": "disabled"}},
-    },
-    {
-        "name": "minimax", "env": "MINIMAX_API_KEY", "model": "MiniMax-M3.1-Flash",
-        "url": "https://api.minimax.io/v1/chat/completions",
-        "json_extra": {},
     },
 )
 

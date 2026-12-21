@@ -70,11 +70,11 @@ class TestCommentaryNonBlocking(unittest.TestCase):
                  mock.patch.object(llm_commentary.llm_providers, "configured",
                                    return_value=[llm_commentary.llm_providers.PROVIDERS[0]]), \
                  mock.patch.object(llm_commentary.llm_providers, "chat",
-                                   return_value=("今日市场点评" * 10, "deepseek:deepseek-flash")) as chat, \
+                                   return_value=("今日市场点评" * 10, "minimax:DeepSeek-Flash")) as chat, \
                  mock.patch.object(sys, "argv", argv):
                 self.assertEqual(llm_commentary.main(), 0)
             data = json.loads(out.read_text(encoding="utf-8"))
-            self.assertEqual(data["model"], "deepseek:deepseek-flash")
+            self.assertEqual(data["model"], "minimax:DeepSeek-Flash")
             chat.assert_called_once()
 
     def test_exhausted_free_quota_skips_generation(self):

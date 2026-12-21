@@ -156,7 +156,7 @@ class TestShadow(unittest.TestCase):
 
 
 class TestProviderChain(unittest.TestCase):
-    PRIMARY = "deepseek:deepseek-flash"
+    PRIMARY = ld.llm_providers.label(ld.llm_providers.PROVIDERS[0])
 
     def _args(self, root):
         signals = root / "signals.json"

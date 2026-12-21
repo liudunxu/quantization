@@ -214,7 +214,7 @@ def _chain_ask(state, questions):
 
 def chain_decide(state, questions, ttl=24 * 3600):
     """Same answer shape as decide(), for the DeepSeek -> MiniMax chain."""
-    material = json.dumps({"chain": "deepseek,minimax", "state": state, "questions": questions},
+    material = json.dumps({"chain": "minimax,deepseek", "state": state, "questions": questions},
                           ensure_ascii=False, sort_keys=True)
     cache_key = hashlib.sha256(material.encode()).hexdigest()
     return cached_json("llm-decisions", cache_key, ttl,
@@ -222,7 +222,7 @@ def chain_decide(state, questions, ttl=24 * 3600):
 
 
 def ask_any(model, keys, state, questions, ttl=24 * 3600):
-    """DeepSeek -> MiniMax -> free OpenRouter model."""
+    """MiniMax-hosted DeepSeek-Flash -> DeepSeek API -> free OpenRouter model."""
     if llm_providers.configured():
         try:
             return chain_decide(state, questions, ttl)
