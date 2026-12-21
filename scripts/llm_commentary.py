@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from scripts import deepseek  # noqa: E402
 from scripts.build_report import load_rows  # noqa: E402
 from scripts.pick_free_model import (  # noqa: E402
     candidate_models,
@@ -140,7 +141,8 @@ def main():
 
     keys = configured_keys()
     model = os.environ.get("OPENROUTER_MODEL", "").strip()
-    if not keys:
+    use_deepseek = not keys and bool(deepseek.key())
+    if not keys and not use_deepseek:
         print("skip commentary: OPENROUTER_API_KEY not set", file=sys.stderr)
         return 0
     try:
@@ -149,7 +151,7 @@ def main():
         if not rows:
             print("skip commentary: no signals", file=sys.stderr)
             return 0
-        if not model or model.endswith(":free") or model == "openrouter/free":
+        if not use_deepseek and (not model or model.endswith(":free") or model == "openrouter/free"):
             usable_keys = []
             for index, key in enumerate(keys):
                 try:
@@ -165,17 +167,22 @@ def main():
             keys = usable_keys
             if not keys:
                 print("all free quotas exhausted; trying cached commentary", file=sys.stderr)
-        models = [model] if model else candidate_models("")
-        if not models:
+            if not keys and deepseek.key():
+                use_deepseek = True
+        models = [] if use_deepseek else ([model] if model else candidate_models(""))
+        if not models and not use_deepseek:
             print("skip commentary: no free model available", file=sys.stderr)
             return 0
         prompt = build_prompt(rows, regime)
         cache_material = json.dumps({
             "models": models, "prompt": prompt, "reasoning_disabled": not model,
+            "deepseek": use_deepseek,
         }, ensure_ascii=False, sort_keys=True)
         cache_key = hashlib.sha256(cache_material.encode()).hexdigest()
 
         def generate():
+            if use_deepseek:
+                return {"text": deepseek.chat(prompt), "model": deepseek.MODEL}
             if not keys:
                 raise ValueError("no API keys with available quota")
             text, used = ask(models, keys, prompt, disable_reasoning=not model)

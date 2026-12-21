@@ -149,6 +149,52 @@ class TestShadow(unittest.TestCase):
         ask.assert_not_called()
 
 
+class TestDeepSeekFallback(unittest.TestCase):
+    def test_answers_rebuilt_and_validated(self):
+        with mock.patch.object(ld.deepseek, "chat", return_value='{"next_close_higher": 0.7}') as chat:
+            result = ld._deepseek_ask({"code": "X"}, ld.SHADOW_QUESTIONS)
+        self.assertEqual(result["model"], ld.deepseek.MODEL)
+        self.assertEqual(result["answers"]["next_close_higher"]["noul"], 0.7)
+        self.assertTrue(chat.call_args.kwargs["json_mode"])
+
+    def test_out_of_range_probability_is_rejected(self):
+        with mock.patch.object(ld.deepseek, "chat", return_value='{"next_close_higher": 1.4}'):
+            with self.assertRaises(ValueError):
+                ld._deepseek_ask({}, ld.SHADOW_QUESTIONS)
+
+    def test_invalid_impact_choice_is_rejected(self):
+        raw = '{"material": 0.4, "impact": "unknown"}'
+        with mock.patch.object(ld.deepseek, "chat", return_value=raw):
+            with self.assertRaises(ValueError):
+                ld._deepseek_ask({}, ld.NEWS_QUESTIONS)
+
+    def test_shadow_falls_back_even_with_zero_openrouter_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            signals = root / "signals.json"
+            signals.write_text(json.dumps([_signal()]), encoding="utf-8")
+            out = root / "decisions.json"
+            args = argparse.Namespace(signals=str(signals), regime=None, out=str(out), max_stocks=30)
+            result = {"answers": {"next_close_higher": {"type": "noul", "noul": 0.7}},
+                      "model": ld.deepseek.MODEL}
+            with mock.patch.object(ld, "_prepare", return_value=([], None, 0)), \
+                 mock.patch.object(ld.deepseek, "key", return_value="ds-key"), \
+                 mock.patch.object(ld, "deepseek_decide", return_value=result) as ds, \
+                 mock.patch.object(ld, "decide") as openrouter, \
+                 mock.patch("scripts.signal_ledger.append_opinions"), \
+                 mock.patch.dict(os.environ, {"SUPABASE_URL": "", "SUPABASE_KEY": ""}):
+                ld.cmd_shadow(args)
+            openrouter.assert_not_called()
+            self.assertEqual(ds.call_args.args[1], ld.SHADOW_QUESTIONS)
+            payload = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(payload["model"], ld.deepseek.MODEL)
+            self.assertEqual(payload["items"][0]["probability_up"], 0.7)
+
+    def test_no_fallback_without_deepseek_key(self):
+        with mock.patch.object(ld.deepseek, "key", return_value=""):
+            self.assertIsNone(ld._fallback_model(None))
+
+
 class TestNews(unittest.TestCase):
     def test_news_writes_materiality_and_impact(self):
         row = {"date": "2026-12-17", "code": "000001.SZ", "source": "cninfo",

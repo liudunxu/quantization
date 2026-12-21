@@ -402,31 +402,14 @@ def run_prediction(
                 "would mislabel prediction_date)"
             )
 
-    if is_index:
-        train_df = df.iloc[:-30]
-        eval_df = df.iloc[-30:]
-    else:
-        train_df, eval_df = _service.data_pipeline.split_train_eval(
-            df, backtest_days=30, purge_days=forward_days
-        )
-
-    # ML removed from the direction path: no training, no cached model.
-    model = None
-
-    if skip_eval or fast_mode or model is None:
-        # ML is gone, so there is nothing to evaluate. Do NOT fall back to
-        # metrics files on disk: they were written before the model was removed
-        # (one still reports accuracy 0.34) and were being served as
-        # "模型准确率" with no TTL check.
-        eval_metrics = {
-            "accuracy": None, "precision_up": None, "recall_up": None, "f1_up": None,
-            "precision_down": None, "recall_down": None, "f1_down": None,
-        }
-    else:
-        eval_metrics = _service.model_pipeline.evaluate_metrics(
-            model, eval_df, threshold=threshold, forward_days=forward_days
-        )
-        _service.save_disk_metrics(code, eval_metrics, forward_days)
+    # ML removed from the direction path: no training, no cached model, no eval.
+    # Do NOT fall back to metrics files on disk: they were written before the
+    # model was removed (one still reports accuracy 0.34) and were being served
+    # as "模型准确率" with no TTL check.
+    eval_metrics = {
+        "accuracy": None, "precision_up": None, "recall_up": None, "f1_up": None,
+        "precision_down": None, "recall_down": None, "f1_down": None,
+    }
 
     accuracy = eval_metrics["accuracy"]
 

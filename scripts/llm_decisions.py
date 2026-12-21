@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from scripts import deepseek  # noqa: E402
 from scripts.build_report import load_rows  # noqa: E402
 from scripts.pick_free_model import (  # noqa: E402
     configured_keys,
@@ -184,6 +185,46 @@ def decide(model, keys, state, questions, ttl=24 * 3600):
     return cached_json("openrouter-decisions", cache_key, ttl, generate)
 
 
+def _deepseek_ask(state, questions):
+    """DeepSeek has no /decisions endpoint: ask for JSON, rebuild typed answers."""
+    spec = []
+    for name, q in questions.items():
+        if q["type"] == "noul":
+            spec.append(f'"{name}": number 0..1, probability this is true — {q["instructions"]}')
+        else:
+            spec.append(f'"{name}": one of {"|".join(q["criteria"])} — {q["instructions"]}')
+    prompt = (
+        "Judge one research state. Reply with a single JSON object and nothing else.\n"
+        f"State: {json.dumps(state, ensure_ascii=False)}\n"
+        "Fields to output:\n" + "\n".join(spec)
+    )
+    raw = json.loads(deepseek.chat(prompt, max_tokens=200, temperature=0.0, json_mode=True))
+    answers = {}
+    for name, q in questions.items():
+        value = raw[name]
+        if q["type"] == "noul":
+            answers[name] = {"type": "noul", "noul": _probability({"type": "noul", "noul": value})}
+        else:
+            if value not in q["criteria"]:
+                raise ValueError(f"invalid choice for {name}: {value}")
+            answers[name] = {"type": "choice", "choice": value, "probabilities": {}}
+    return {"answers": answers, "model": deepseek.MODEL}
+
+
+def deepseek_decide(state, questions, ttl=24 * 3600):
+    """Same answer shape as decide(), for the DeepSeek fallback."""
+    material = json.dumps({"model": deepseek.MODEL, "state": state, "questions": questions},
+                          ensure_ascii=False, sort_keys=True)
+    cache_key = hashlib.sha256(material.encode()).hexdigest()
+    return cached_json("deepseek-decisions", cache_key, ttl,
+                       lambda: _deepseek_ask(state, questions))
+
+
+def _fallback_model(model):
+    """Paid DeepSeek is the fallback only when no free OpenRouter model works."""
+    return model or (deepseek.MODEL if deepseek.key() else None)
+
+
 def _prepare(limit):
     keys = []
     remaining = None
@@ -304,9 +345,14 @@ def up_probability(answers):
 
 def cmd_shadow(args):
     keys, model, budget = _prepare(args.max_stocks)
+    use_deepseek = not model and bool(deepseek.key())
+    model = _fallback_model(model)
     if not model:
-        print("skip shadow: no usable OpenRouter model or free quota", file=sys.stderr)
+        print("skip shadow: no usable OpenRouter model or free quota; no DeepSeek key",
+              file=sys.stderr)
         return
+    if use_deepseek:
+        budget = args.max_stocks  # OpenRouter quota budget is 0 exactly when we fall back
     rows = load_rows(args.signals)
     session, sample = pick_sample(rows, args.max_stocks)
     if not sample:
@@ -317,7 +363,8 @@ def cmd_shadow(args):
     for row in sample[:budget]:
         state = stock_state(row, regime)
         try:
-            result = decide(model, keys, state, SHADOW_QUESTIONS)
+            result = (deepseek_decide(state, SHADOW_QUESTIONS) if use_deepseek
+                      else decide(model, keys, state, SHADOW_QUESTIONS))
             probability = up_probability(result["answers"])
         except Exception as error:
             failures += 1
@@ -395,13 +442,20 @@ def news_judgment(answers):
 
 def cmd_news(args):
     keys, model, budget = _prepare(args.max_items)
+    use_deepseek = not model and bool(deepseek.key())
+    model = _fallback_model(model)
     if not model:
-        print("skip news decisions: no usable OpenRouter model or free quota", file=sys.stderr)
+        print("skip news decisions: no usable OpenRouter model or free quota; no DeepSeek key",
+              file=sys.stderr)
         return
+    if use_deepseek:
+        budget = args.max_items
     items, failures = [], 0
     for row in recent_news(args.max_items)[:budget]:
         try:
-            result = decide(model, keys, news_state(row), NEWS_QUESTIONS, ttl=7 * 24 * 3600)
+            result = (deepseek_decide(news_state(row), NEWS_QUESTIONS, ttl=7 * 24 * 3600)
+                      if use_deepseek else
+                      decide(model, keys, news_state(row), NEWS_QUESTIONS, ttl=7 * 24 * 3600))
             judgment = news_judgment(result["answers"])
         except Exception as error:
             failures += 1
