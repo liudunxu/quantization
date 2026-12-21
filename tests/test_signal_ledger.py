@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from scripts.signal_ledger import (
     aggregate,
     append_opinions,
+    by_market_regime,
     evaluate,
     load_opinions,
     opinions_from_signals,
@@ -86,7 +87,7 @@ class TestEvaluate(unittest.TestCase):
                      "indicator": "ma", "direction": 1}]
         recs = list(evaluate(opinions, closes, horizons=(5,)))
         self.assertEqual(len(recs), 1)  # the last date has no forward window yet
-        key, h, direction, ret, scored_on = recs[0]
+        key, h, direction, ret, scored_on, _ = recs[0]
         self.assertEqual((key, h, direction), ("ma", 5, 1))
         self.assertAlmostEqual(ret, 105 / 100 - 1)
 
@@ -502,6 +503,33 @@ class TestSupabaseBackend(unittest.TestCase):
              mock.patch("src.data_providers.supabase_store.get_rows", return_value=[]) as rows:
             self.assertEqual(sl.load_opinions(source="live"), [])
         self.assertEqual(rows.call_args.args[1], "?order=date.asc&source=eq.live")
+
+
+class TestByMarketRegime(unittest.TestCase):
+    def _records(self):
+        records = []
+        for _ in range(30):  # A-share UP call that was right
+            records.append(("_trend", 1, 1, 0.01, "2026-12-01", "000001.SZ"))
+        for _ in range(30):  # HK UP call that was wrong
+            records.append(("_trend", 1, 1, -0.01, "2026-12-02", "0700.HK"))
+        records.append(("ma", 1, 1, 0.01, "2026-12-01", "000001.SZ"))  # other indicator
+        records.append(("_trend", 1, -1, -0.01, "2026-12-03", "AAPL"))  # no regime stored
+        return records
+
+    def test_headline_split_by_market_and_regime(self):
+        regimes = {("2026-12-01", "a_share"): "bull", ("2026-12-02", "hk"): "bear"}
+        out = by_market_regime(self._records(), regimes)
+        self.assertEqual(set(out), {"a_share", "hk", "us"})
+        self.assertEqual(out["a_share"]["bull"]["hit_rate"], 1.0)
+        self.assertEqual(out["a_share"]["all"]["n"], 30)
+        self.assertEqual(out["hk"]["bear"]["hit_rate"], 0.0)
+        self.assertEqual(out["hk"]["all"]["edge_vs_best_baseline"], -1.0)
+
+    def test_unknown_regime_and_small_bucket_hide_the_rate(self):
+        out = by_market_regime(self._records(), {})
+        self.assertEqual(out["a_share"]["unknown"]["n"], 30)
+        self.assertEqual(out["us"]["unknown"]["n"], 1)
+        self.assertIsNone(out["us"]["unknown"]["hit_rate"])
 
 
 if __name__ == "__main__":

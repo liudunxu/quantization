@@ -167,7 +167,7 @@ def _wilson_ci(hits, n):
 
 
 def aggregate(records, min_samples=MIN_SAMPLES):
-    """records: iterable of (indicator, horizon, direction, forward_return[, date]).
+    """records: iterable of (indicator, horizon, direction, forward_return[, date[, code]]).
 
     When a signal date is present the interval is cluster-aware: calls
     emitted on the same date are highly correlated, so one date is one
@@ -232,7 +232,7 @@ def evaluate(opinions, closes, horizons=HORIZONS):
             if idx + h < len(s):
                 ret = float(s.iloc[idx + h] / s.iloc[idx] - 1)
                 if pd.notna(ret):
-                    yield o["indicator"], h, o["direction"], ret, o["date"]
+                    yield o["indicator"], h, o["direction"], ret, o["date"], o["code"]
 
 
 def cmd_record(args):
@@ -326,6 +326,48 @@ def cmd_migrate(args):
     print(f"migrated {upsert_rows('opinions', new)} opinions")
 
 
+REGIME_MARKETS = {"A股": "a_share", "港股": "hk", "美股": "us"}
+
+
+def _regime_by_date():
+    """(date, market) -> 'bull'/'bear' from the stored daily regime snapshots."""
+    if not _use_supabase():
+        return {}
+    try:
+        from src.data_providers.supabase_store import get_rows
+        rows = get_rows("snapshots", "?kind=eq.regime&select=date,payload&order=date.asc")
+    except Exception as e:  # a diagnostics enrichment must not kill the stats step
+        print(f"  regime snapshots unavailable: {type(e).__name__}: {str(e)[:60]}",
+              file=sys.stderr)
+        return {}
+    out = {}
+    for row in rows:
+        for name, m in ((row.get("payload") or {}).get("markets") or {}).items():
+            if m.get("regime") in ("bull", "bear"):
+                out[(row["date"], REGIME_MARKETS.get(name))] = m["regime"]
+    return out
+
+
+def by_market_regime(records, regimes, indicator="_trend", horizon=1, min_samples=MIN_SAMPLES):
+    """Headline accuracy split by market and by that day's basket regime.
+
+    The published direction is one call per stock per day, so the useful
+    question is whether it works in one market or in one regime, not overall.
+    """
+    tagged = []
+    for key, h, direction, ret, date, code in records:
+        if key != indicator or h != horizon:
+            continue
+        market = _market_of(code)
+        for label in ("all", regimes.get((date, market), "unknown")):
+            tagged.append((f"{market}|{label}", h, direction, ret, date))
+    out = {}
+    for key, entry in aggregate(tagged, min_samples).items():
+        market, label = key.split("|")
+        out.setdefault(market, {})[label] = entry[f"h{horizon}"]
+    return out
+
+
 def cmd_stats(args):
     live_only = getattr(args, "live_only", False)
     source = getattr(args, "source", None) or ("live" if live_only else None)
@@ -345,12 +387,14 @@ def cmd_stats(args):
             closes[c] = s[~s.index.duplicated(keep="last")].sort_index()
         except Exception as e:
             print(f"  skip {c}: {str(e)[:60]}", file=sys.stderr)
-    stats = aggregate(evaluate(opinions, closes))
+    records = list(evaluate(opinions, closes))
+    stats = aggregate(records)
     if source:
         live_stats = stats if source == "live" else {}
     else:
         live_opinions = [o for o in opinions if (o.get("source") or "unknown") == "live"]
         live_stats = aggregate(evaluate(live_opinions, closes))
+    split = by_market_regime(records, _regime_by_date())
     cst = timezone(timedelta(hours=8))
     # Replayed opinions are recomputed from today's data, not what was emitted
     # live that day — publish the split so the page can say so.
@@ -363,9 +407,12 @@ def cmd_stats(args):
         "min_samples": MIN_SAMPLES, "horizons": list(HORIZONS),
         "scope": source or "all",
         "opinions": len(opinions), "sources": sources, "indicators": stats,
-        "live_indicators": live_stats,
+        "live_indicators": live_stats, "by_market_regime": split,
     }, ensure_ascii=False), encoding="utf-8")
     print(f"stats written: {args.out} ({len(stats)} indicators, {len(opinions)} opinions)")
+    published = {m: {k: v["hit_rate"] for k, v in d.items() if v.get("hit_rate") is not None}
+                 for m, d in split.items()}
+    print(f"_trend h1 by market/regime: {json.dumps(published, ensure_ascii=False)}")
 
 
 def main():
