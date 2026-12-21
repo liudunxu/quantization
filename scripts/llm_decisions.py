@@ -198,7 +198,7 @@ def _deepseek_ask(state, questions):
         f"State: {json.dumps(state, ensure_ascii=False)}\n"
         "Fields to output:\n" + "\n".join(spec)
     )
-    raw = json.loads(deepseek.chat(prompt, max_tokens=200, temperature=0.0, json_mode=True))
+    raw = json.loads(deepseek.chat(prompt, max_tokens=300, temperature=0.0, json_mode=True))
     answers = {}
     for name, q in questions.items():
         value = raw[name]

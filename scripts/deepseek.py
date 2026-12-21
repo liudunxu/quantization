@@ -11,7 +11,7 @@ import os
 import urllib.request
 
 API = "https://api.deepseek.com/chat/completions"
-MODEL = "deepseek-chat"
+MODEL = "deepseek-flash"
 
 
 def key():
@@ -28,13 +28,16 @@ def chat(prompt, max_tokens=700, temperature=0.3, json_mode=False, timeout=120):
     }
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
+        # Flash/V4 reason by default; the thinking tokens can eat the whole
+        # budget and leave content empty, and a one-step judgement needs none.
+        payload["thinking"] = {"type": "disabled"}
     req = urllib.request.Request(
         API, data=json.dumps(payload, ensure_ascii=False).encode(), method="POST",
         headers={"Authorization": f"Bearer {key()}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as response:
         data = json.loads(response.read().decode("utf-8", "replace"), strict=False)
-    message = (data.get("choices") or [{}])[0].get("message") or {}
-    content = (message.get("content") or "").strip()
+    choice = (data.get("choices") or [{}])[0]
+    content = ((choice.get("message") or {}).get("content") or "").strip()
     if not content:
-        raise ValueError("deepseek returned no content")
+        raise ValueError(f"deepseek returned no content (finish_reason={choice.get('finish_reason')})")
     return content
