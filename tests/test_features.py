@@ -1,5 +1,6 @@
 """Unit tests for feature engineering."""
 
+import os
 import sys
 import threading
 import time
@@ -260,7 +261,8 @@ class TestMarketFeaturesCache(unittest.TestCase):
 class TestProviderSpecificCalls(unittest.TestCase):
     def test_industry_uses_yahoo_shanghai_suffix(self):
         from src.features.industry import IndustryFeatures
-        with mock.patch("src.features.industry.yf.Ticker") as ticker:
+        with mock.patch.dict(os.environ, {"SUPABASE_URL": "", "SUPABASE_KEY": ""}), \
+             mock.patch("src.features.industry.yf.Ticker") as ticker:
             ticker.return_value.info = {}
             out = IndustryFeatures().extract("600000.SH")
         ticker.assert_called_once_with("600000.SS")
@@ -268,13 +270,36 @@ class TestProviderSpecificCalls(unittest.TestCase):
 
     def test_industry_failure_names_the_stock(self):
         from src.features.industry import IndustryFeatures
-        with mock.patch("src.features.industry.yf.Ticker",
+        with mock.patch.dict(os.environ, {"SUPABASE_URL": "", "SUPABASE_KEY": ""}), \
+             mock.patch("src.features.industry.yf.Ticker",
                         side_effect=RuntimeError("HTTP Error 401")):
             with self.assertLogs("src.features.industry", level="WARNING") as logs:
                 out = IndustryFeatures().extract("600000.SH")
         self.assertTrue(out.empty)
         self.assertIn("600000.SH", logs.output[0])
         self.assertIn("HTTP Error 401", logs.output[0])
+
+    def test_industry_uses_cached_sector_without_yahoo(self):
+        from src.features.industry import IndustryFeatures
+        cached = {"sector": "Technology", "industry": "Semiconductors"}
+        with mock.patch("src.features.industry.cached_json", return_value=cached), \
+             mock.patch("src.features.industry.yf.Ticker") as ticker, \
+             mock.patch("src.features.industry.yf.download", return_value=pd.DataFrame()):
+            out = IndustryFeatures().extract("600000.SH")
+        ticker.assert_not_called()
+        self.assertEqual(out["sector"].iloc[0], "Technology")
+
+    def test_industry_only_caches_known_sector(self):
+        from src.features import industry
+        with mock.patch.object(industry, "cached_json") as cache:
+            cache.return_value = {"sector": "Technology", "industry": "Software"}
+            industry._sector_industry("600000.SS")
+        provider, key = cache.call_args.args[:2]
+        cache_when = cache.call_args.kwargs["cache_when"]
+        self.assertEqual(provider, "yfinance")
+        self.assertIn("600000.SS", key)
+        self.assertFalse(cache_when({"sector": None, "industry": None}))
+        self.assertTrue(cache_when({"sector": "Technology", "industry": "Software"}))
 
     def test_non_stock_does_not_call_a_share_dividend_api(self):
         from src.features.company_events import CompanyEventsFeatures

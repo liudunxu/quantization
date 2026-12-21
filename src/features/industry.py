@@ -7,10 +7,21 @@ import numpy as np
 import pandas as pd
 import yfinance as yf
 
+from ..data_providers.api_cache import cached_json
 from ..utils.cache import FeatureCache
 from .base import BaseFeatureExtractor
 
 logger = logging.getLogger(__name__)
+
+
+def _sector_industry(ticker_code):
+    def fetch():
+        info = yf.Ticker(ticker_code).info or {}
+        return {"sector": info.get("sector"), "industry": info.get("industry")}
+
+    # Sector rarely changes; persisting it keeps a Yahoo 401 from dropping it.
+    return cached_json("yfinance", f"sector-industry:{ticker_code}", 30 * 24 * 3600, fetch,
+                       cache_when=lambda payload: bool(payload["sector"]))
 
 
 class IndustryFeatures(BaseFeatureExtractor):
@@ -31,8 +42,7 @@ class IndustryFeatures(BaseFeatureExtractor):
 
         try:
             ticker_code = stock_code.replace(".SH", ".SS") if stock_code.endswith(".SH") else stock_code
-            ticker = yf.Ticker(ticker_code)
-            info = ticker.info
+            info = _sector_industry(ticker_code)
             sector = info.get("sector", None)
             industry = info.get("industry", None)
         except Exception as e:
