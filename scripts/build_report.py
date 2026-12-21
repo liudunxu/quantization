@@ -624,6 +624,9 @@ def decision_research_card(decisions, decision_stats, news_decisions, rows):
         progress = f"1 日已评分 {scored} 条，公布门槛 {min_samples} 条"
         if stats.get("hit_rate") is not None:
             progress += f"；命中率 {stats['hit_rate']:.1%}"
+            ci = stats.get("hit_rate_ci95")
+            if ci:
+                progress += f"（95%CI {ci[0]:.0%}–{ci[1]:.0%}）"
             if stats.get("edge_vs_best_baseline") is not None:
                 progress += f"，相对最好恒定基线 {stats['edge_vs_best_baseline']:+.1%}"
             if stats.get("sessions") is not None:
@@ -634,11 +637,14 @@ def decision_research_card(decisions, decision_stats, news_decisions, rows):
         if items:
             up = sum(item.get("direction") == "UP" for item in items)
             down = sum(item.get("direction") == "DOWN" for item in items)
-            summary.insert(0, f"影子 {len(items)} 条")
+            sampled = (decisions or {}).get("sampled") or len(items)
+            partial = (f" · 抽样 {sampled} 条中作答 {len(items)} 条"
+                       if sampled > len(items) else "")
+            summary.insert(0, f"影子 {len(items)}/{sampled} 条" if partial else f"影子 {len(items)} 条")
             model = html.escape(str((decisions or {}).get("model") or "-"))
             content.append(
                 f"<div class='legend'>模型 {model} · 信号日 {html.escape(str((decisions or {}).get('session') or '-'))}"
-                f" · UP {up} / DOWN {down}。P(涨) 是模型输出，不是已验证胜率；影子观点不参与主信号。</div>"
+                f"{partial} · UP {up} / DOWN {down}。P(涨) 是模型输出，不是已验证胜率；影子观点不参与主信号。</div>"
             )
             body = []
             for item in sorted(items, key=lambda x: x.get("probability_up") or 0, reverse=True):
@@ -669,6 +675,7 @@ def decision_research_card(decisions, decision_stats, news_decisions, rows):
             body.append(
                 f"<tr><td>{html.escape(str(item.get('date') or '-'))}</td>"
                 f"<td>{html.escape(str(item.get('code') or '-'))}</td>"
+                f"<td>{html.escape(str(item.get('source') or '-'))}</td>"
                 f"<td>{html.escape(str(item.get('title') or '-'))}</td>"
                 f"<td>{material_text}（{probability:.1%}）</td>"
                 f"<td class='{impact_classes.get(impact, 'NEUTRAL')}'>"
@@ -677,7 +684,7 @@ def decision_research_card(decisions, decision_stats, news_decisions, rows):
         sections.append(
             f"<div class='legend' style='margin-top:14px'>公告重要性：重要 {material} / {len(news_items)} 条；"
             "括号内为模型判断的重要概率，只作事件审计，不进入交易信号。</div>"
-            "<table><thead><tr><th>日期</th><th>代码</th><th>公告</th><th>重要性</th><th>影响</th>"
+            "<table><thead><tr><th>日期</th><th>代码</th><th>来源</th><th>公告</th><th>重要性</th><th>影响</th>"
             f"</tr></thead><tbody>{''.join(body)}</tbody></table>"
         )
     return (

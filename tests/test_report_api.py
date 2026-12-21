@@ -160,11 +160,12 @@ class TestReportApi(unittest.TestCase):
             stats.write_text(json.dumps({
                 "min_samples": 30, "indicators": {"_decider": {"h1": {
                     "n": 30, "hit_rate": 0.6, "edge_vs_best_baseline": 0.05, "sessions": 3,
+                    "hit_rate_ci95": [0.45, 0.75],
                 }}},
             }), encoding="utf-8")
             news = d / "news_decisions.json"
             news.write_text(json.dumps({"items": [{
-                "date": "2026-12-18", "code": "0700.HK",
+                "date": "2026-12-18", "code": "0700.HK", "source": "cninfo",
                 "title": "<script>alert(1)</script> 回购公告", "material": True,
                 "material_probability": 0.9, "impact": "positive",
             }]}), encoding="utf-8")
@@ -180,6 +181,8 @@ class TestReportApi(unittest.TestCase):
         self.assertIn("影子 1 条", page)
         self.assertIn("已评分 30/30", page)
         self.assertIn("命中率 60.0%", page)
+        self.assertIn("95%CI 45%–75%", page)
+        self.assertIn("cninfo", page)
         self.assertIn("相对最好恒定基线 +5.0%", page)
         self.assertIn("腾讯控股", page)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt; 回购公告", page)
@@ -199,6 +202,14 @@ class TestReportApi(unittest.TestCase):
         self.assertIn("已评分 0/30", card)
         self.assertIn("样本不足或尚未到期", card)
         self.assertIn("不是已验证胜率", card)
+
+    def test_partial_shadow_run_discloses_sample_size(self):
+        decisions = {"model": "m", "session": "2026-12-18", "sampled": 30, "items": [{
+            "code": "X", "direction": "UP", "probability_up": 0.6, "target_date": "2026-12-21",
+        }]}
+        card = build_report.decision_research_card(decisions, None, None, [])
+        self.assertIn("影子 1/30 条", card)
+        self.assertIn("抽样 30 条中作答 1 条", card)
 
 
 class TestStaleAnchor(unittest.TestCase):
