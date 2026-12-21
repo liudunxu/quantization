@@ -90,6 +90,12 @@ class TestAPI(unittest.TestCase):
 
 
 class TestShadow(unittest.TestCase):
+    def setUp(self):
+        # OpenRouter-path tests must not be affected by provider keys in the shell.
+        patcher = mock.patch.object(ld.llm_providers, "configured", return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_sample_is_deterministic_and_uses_one_session(self):
         rows = [_signal(f"{i:06d}.SZ") for i in range(40)]
         rows += [_signal("600000.SH"), _signal("600001.SH")]
@@ -149,53 +155,87 @@ class TestShadow(unittest.TestCase):
         ask.assert_not_called()
 
 
-class TestDeepSeekFallback(unittest.TestCase):
+class TestProviderChain(unittest.TestCase):
+    PRIMARY = "deepseek:deepseek-flash"
+
+    def _args(self, root):
+        signals = root / "signals.json"
+        signals.write_text(json.dumps([_signal()]), encoding="utf-8")
+        return argparse.Namespace(signals=str(signals), regime=None,
+                                  out=str(root / "decisions.json"), max_stocks=30)
+
     def test_answers_rebuilt_and_validated(self):
-        with mock.patch.object(ld.deepseek, "chat", return_value='{"next_close_higher": 0.7}') as chat:
-            result = ld._deepseek_ask({"code": "X"}, ld.SHADOW_QUESTIONS)
-        self.assertEqual(result["model"], ld.deepseek.MODEL)
+        with mock.patch.object(ld.llm_providers, "chat",
+                               return_value=('{"next_close_higher": 0.7}', self.PRIMARY)) as chat:
+            result = ld._chain_ask({"code": "X"}, ld.SHADOW_QUESTIONS)
+        self.assertEqual(result["model"], self.PRIMARY)
         self.assertEqual(result["answers"]["next_close_higher"]["noul"], 0.7)
         self.assertTrue(chat.call_args.kwargs["json_mode"])
 
     def test_out_of_range_probability_is_rejected(self):
-        with mock.patch.object(ld.deepseek, "chat", return_value='{"next_close_higher": 1.4}'):
+        with mock.patch.object(ld.llm_providers, "chat",
+                               return_value=('{"next_close_higher": 1.4}', self.PRIMARY)):
             with self.assertRaises(ValueError):
-                ld._deepseek_ask({}, ld.SHADOW_QUESTIONS)
+                ld._chain_ask({}, ld.SHADOW_QUESTIONS)
 
     def test_invalid_impact_choice_is_rejected(self):
         raw = '{"material": 0.4, "impact": "unknown"}'
-        with mock.patch.object(ld.deepseek, "chat", return_value=raw):
+        with mock.patch.object(ld.llm_providers, "chat", return_value=(raw, self.PRIMARY)):
             with self.assertRaises(ValueError):
-                ld._deepseek_ask({}, ld.NEWS_QUESTIONS)
+                ld._chain_ask({}, ld.NEWS_QUESTIONS)
 
-    def test_shadow_falls_back_even_with_zero_openrouter_budget(self):
+    def test_chain_is_primary_even_when_openrouter_has_a_model(self):
+        result = {"answers": {"next_close_higher": {"type": "noul", "noul": 0.7}},
+                  "model": self.PRIMARY}
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            signals = root / "signals.json"
-            signals.write_text(json.dumps([_signal()]), encoding="utf-8")
-            out = root / "decisions.json"
-            args = argparse.Namespace(signals=str(signals), regime=None, out=str(out), max_stocks=30)
-            result = {"answers": {"next_close_higher": {"type": "noul", "noul": 0.7}},
-                      "model": ld.deepseek.MODEL}
-            with mock.patch.object(ld, "_prepare", return_value=([], None, 0)), \
-                 mock.patch.object(ld.deepseek, "key", return_value="ds-key"), \
-                 mock.patch.object(ld, "deepseek_decide", return_value=result) as ds, \
+            args = self._args(Path(tmp))
+            with mock.patch.object(ld, "_prepare", return_value=(["key"], "model:free", 30)), \
+                 mock.patch.object(ld.llm_providers, "configured",
+                                   return_value=[ld.llm_providers.PROVIDERS[0]]), \
+                 mock.patch.object(ld, "chain_decide", return_value=result) as chain, \
                  mock.patch.object(ld, "decide") as openrouter, \
                  mock.patch("scripts.signal_ledger.append_opinions"), \
                  mock.patch.dict(os.environ, {"SUPABASE_URL": "", "SUPABASE_KEY": ""}):
                 ld.cmd_shadow(args)
-            openrouter.assert_not_called()
-            self.assertEqual(ds.call_args.args[1], ld.SHADOW_QUESTIONS)
-            payload = json.loads(out.read_text(encoding="utf-8"))
-            self.assertEqual(payload["model"], ld.deepseek.MODEL)
-            self.assertEqual(payload["items"][0]["probability_up"], 0.7)
+            payload = json.loads(Path(args.out).read_text(encoding="utf-8"))
+        openrouter.assert_not_called()
+        self.assertEqual(chain.call_args.args[1], ld.SHADOW_QUESTIONS)
+        self.assertEqual(payload["model"], self.PRIMARY)
+        self.assertEqual(payload["items"][0]["probability_up"], 0.7)
 
-    def test_no_fallback_without_deepseek_key(self):
-        with mock.patch.object(ld.deepseek, "key", return_value=""):
-            self.assertIsNone(ld._fallback_model(None))
+    def test_openrouter_is_the_backup_when_the_chain_fails(self):
+        result = {"answers": {"next_close_higher": {"type": "noul", "noul": 0.4}},
+                  "model": "actual:free"}
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self._args(Path(tmp))
+            with mock.patch.object(ld, "_prepare", return_value=(["key"], "model:free", 30)), \
+                 mock.patch.object(ld.llm_providers, "configured",
+                                   return_value=[ld.llm_providers.PROVIDERS[0]]), \
+                 mock.patch.object(ld, "chain_decide", side_effect=RuntimeError("boom")), \
+                 mock.patch.object(ld, "decide", return_value=result) as openrouter, \
+                 mock.patch("scripts.signal_ledger.append_opinions"), \
+                 mock.patch.dict(os.environ, {"SUPABASE_URL": "", "SUPABASE_KEY": ""}):
+                ld.cmd_shadow(args)
+            payload = json.loads(Path(args.out).read_text(encoding="utf-8"))
+        openrouter.assert_called_once()
+        self.assertEqual(payload["items"][0]["model"], "actual:free")
+
+    def test_no_provider_key_uses_openrouter(self):
+        result = {"answers": {"next_close_higher": {"type": "noul", "noul": 0.4}},
+                  "model": "actual:free"}
+        with mock.patch.object(ld.llm_providers, "configured", return_value=[]), \
+             mock.patch.object(ld, "decide", return_value=result) as openrouter:
+            out = ld.ask_any("model:free", ["key"], {"code": "X"}, ld.SHADOW_QUESTIONS)
+        openrouter.assert_called_once()
+        self.assertEqual(out["model"], "actual:free")
 
 
 class TestNews(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(ld.llm_providers, "configured", return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_news_writes_materiality_and_impact(self):
         row = {"date": "2026-12-17", "code": "000001.SZ", "source": "cninfo",
                "title": "年度业绩预告", "summary": "净利润增长"}

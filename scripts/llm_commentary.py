@@ -25,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from scripts import deepseek  # noqa: E402
+from scripts import llm_providers  # noqa: E402
 from scripts.build_report import load_rows  # noqa: E402
 from scripts.pick_free_model import (  # noqa: E402
     candidate_models,
@@ -141,9 +141,10 @@ def main():
 
     keys = configured_keys()
     model = os.environ.get("OPENROUTER_MODEL", "").strip()
-    use_deepseek = not keys and bool(deepseek.key())
+    use_deepseek = bool(llm_providers.configured())
     if not keys and not use_deepseek:
-        print("skip commentary: OPENROUTER_API_KEY not set", file=sys.stderr)
+        print("skip commentary: no DeepSeek/MiniMax key and OPENROUTER_API_KEY not set",
+              file=sys.stderr)
         return 0
     try:
         rows = load_rows(args.signals)
@@ -167,8 +168,6 @@ def main():
             keys = usable_keys
             if not keys:
                 print("all free quotas exhausted; trying cached commentary", file=sys.stderr)
-            if not keys and deepseek.key():
-                use_deepseek = True
         models = [] if use_deepseek else ([model] if model else candidate_models(""))
         if not models and not use_deepseek:
             print("skip commentary: no free model available", file=sys.stderr)
@@ -182,10 +181,18 @@ def main():
 
         def generate():
             if use_deepseek:
-                return {"text": deepseek.chat(prompt), "model": deepseek.MODEL}
+                try:
+                    text, used = llm_providers.chat(prompt)
+                    return {"text": text, "model": used}
+                except Exception as e:
+                    if not keys:
+                        raise
+                    print(f"  provider chain failed ({type(e).__name__}); trying OpenRouter",
+                          file=sys.stderr)
             if not keys:
                 raise ValueError("no API keys with available quota")
-            text, used = ask(models, keys, prompt, disable_reasoning=not model)
+            text, used = ask(models or ([model] if model else candidate_models("")), keys, prompt,
+                             disable_reasoning=not model)
             return {"text": text, "model": used}
 
         result = cached_json(

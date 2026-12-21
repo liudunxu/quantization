@@ -14,6 +14,35 @@ from scripts import build_report, llm_commentary
 
 
 class TestCommentaryNonBlocking(unittest.TestCase):
+    def setUp(self):
+        # OpenRouter-path tests must not be affected by provider keys in the shell.
+        patcher = mock.patch.object(llm_commentary.llm_providers, "configured", return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_chain_is_primary_and_openrouter_is_the_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "signals.json").write_text('[{"stock_code": "0700.HK"}]', encoding="utf-8")
+            (d / "regime.json").write_text('{"markets": {}}', encoding="utf-8")
+            out = d / "commentary.json"
+            env = {"OPENROUTER_API_KEY": "key", "OPENROUTER_API_KEY_2": "",
+                   "OPENROUTER_MODEL": "model:free", "SUPABASE_URL": "", "SUPABASE_KEY": ""}
+            argv = ["llm_commentary.py", "--signals", str(d / "signals.json"),
+                    "--regime", str(d / "regime.json"), "--out", str(out)]
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.object(llm_commentary.llm_providers, "configured",
+                                   return_value=[llm_commentary.llm_providers.PROVIDERS[0]]), \
+                 mock.patch.object(llm_commentary.llm_providers, "chat",
+                                   side_effect=RuntimeError("boom")), \
+                 mock.patch.object(llm_commentary, "ask",
+                                   return_value=("点评" * 30, "model:free")) as ask, \
+                 mock.patch.object(sys, "argv", argv):
+                self.assertEqual(llm_commentary.main(), 0)
+            data = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(data["model"], "model:free")
+            ask.assert_called_once()
+
     def test_no_key_exits_zero_without_writing(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -27,7 +56,7 @@ class TestCommentaryNonBlocking(unittest.TestCase):
                 self.assertEqual(llm_commentary.main(), 0)
             self.assertFalse(out.exists())
 
-    def test_deepseek_fallback_when_no_openrouter_key(self):
+    def test_provider_chain_writes_commentary_without_openrouter(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             (d / "signals.json").write_text('[{"stock_code": "0700.HK"}]', encoding="utf-8")
@@ -38,13 +67,14 @@ class TestCommentaryNonBlocking(unittest.TestCase):
             argv = ["llm_commentary.py", "--signals", str(d / "signals.json"),
                     "--regime", str(d / "regime.json"), "--out", str(out)]
             with mock.patch.dict(os.environ, env), \
-                 mock.patch.object(llm_commentary.deepseek, "key", return_value="ds-key"), \
-                 mock.patch.object(llm_commentary.deepseek, "chat",
-                                   return_value="今日市场点评" * 10) as chat, \
+                 mock.patch.object(llm_commentary.llm_providers, "configured",
+                                   return_value=[llm_commentary.llm_providers.PROVIDERS[0]]), \
+                 mock.patch.object(llm_commentary.llm_providers, "chat",
+                                   return_value=("今日市场点评" * 10, "deepseek:deepseek-flash")) as chat, \
                  mock.patch.object(sys, "argv", argv):
                 self.assertEqual(llm_commentary.main(), 0)
             data = json.loads(out.read_text(encoding="utf-8"))
-            self.assertEqual(data["model"], llm_commentary.deepseek.MODEL)
+            self.assertEqual(data["model"], "deepseek:deepseek-flash")
             chat.assert_called_once()
 
     def test_exhausted_free_quota_skips_generation(self):
