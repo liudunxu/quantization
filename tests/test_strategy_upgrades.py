@@ -1,9 +1,7 @@
 """Regression tests for the prediction chain:
 
 1. Future-return-dominated labels (indicators can veto, never initiate)
-2. Honest ensemble confidence (no fabricated bonuses, correlated sources
-   counted once)
-3. Unified evaluation horizon (forward_days from config)
+2. Unified evaluation horizon (forward_days from config)
 """
 
 import sys
@@ -17,7 +15,6 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.models.trainer import create_labels
 from src.pipelines.model_pipeline import ModelPipeline
-from src.predictors.ensemble_predictor import EnsemblePredictor
 
 
 def make_df(n=60, start=10.0, end=12.0):
@@ -76,58 +73,6 @@ class TestFutureDominatedLabels(unittest.TestCase):
         df, idx = self._df(future_ret=0.005, bullish=True)
         labels = create_labels(df, forward_days=5, threshold=0.02)
         self.assertEqual(labels.iloc[idx], 0)
-
-
-class TestHonestEnsemble(unittest.TestCase):
-    def _inputs(self, ml_conf=0.6, up=0.6, down=0.2):
-        ml = {"action": "BUY", "confidence": ml_conf,
-              "up_prob": up, "down_prob": down, "hold_prob": 1 - up - down}
-        tech = {"direction": "UP", "confidence": 0.7,
-                "bullish_factors": [], "bearish_factors": [],
-                "bullish_count": 2, "bearish_count": 0}
-        mom = {"direction": "UP", "strength": 0.8, "explanation": "x",
-               "momentum_5": 0.03, "momentum_10": 0.02}
-        trend = {"direction": "UP", "strength": 0.8, "adx": 30,
-                 "plus_di": 25, "minus_di": 10, "ma_arrangement": "bullish",
-                 "explanation": "x"}
-        return ml, tech, mom, trend
-
-    def test_confidence_capped_by_model_accuracy(self):
-        ml, tech, mom, trend = self._inputs()
-        ep = EnsemblePredictor({"model_accuracy": 0.3})
-        r = ep._combine_predictions(ml, tech, mom, None, 100.0, trend_result=trend)
-        # max_confidence = min(0.3*2, 0.85) = 0.6 — no bonus can exceed it
-        self.assertLessEqual(r["confidence"], 0.6 + 1e-9)
-
-    def test_all_up_reaches_calibration_max_not_095(self):
-        ml, tech, mom, trend = self._inputs(ml_conf=0.9, up=0.9, down=0.05)
-        ep = EnsemblePredictor({"model_accuracy": 0.5})
-        r = ep._combine_predictions(ml, tech, mom, None, 100.0, trend_result=trend)
-        self.assertEqual(r["direction"], "UP")
-        self.assertAlmostEqual(r["confidence"], 0.85, places=6)
-
-    def test_stronger_ml_evidence_not_lower_confidence(self):
-        ep = EnsemblePredictor({"model_accuracy": 0.5})
-        weak = list(self._inputs(ml_conf=0.55, up=0.55, down=0.25))
-        strong = list(self._inputs(ml_conf=0.8, up=0.8, down=0.1))
-        # Keep one neutral source so the ratio (not just direction) differs
-        for case in (weak, strong):
-            case[1] = {**case[1], "direction": "NEUTRAL"}
-        r1 = ep._combine_predictions(*weak[:3], None, 100.0, trend_result=weak[3])
-        r2 = ep._combine_predictions(*strong[:3], None, 100.0, trend_result=strong[3])
-        self.assertGreater(r2["confidence"], r1["confidence"])
-
-    def test_neutral_when_no_plurality(self):
-        ml = {"action": "HOLD", "confidence": 0.4,
-              "up_prob": 0.33, "down_prob": 0.33, "hold_prob": 0.34}
-        tech = {"direction": "NEUTRAL", "confidence": 0.5,
-                "bullish_factors": [], "bearish_factors": [],
-                "bullish_count": 0, "bearish_count": 0}
-        mom = {"direction": "NEUTRAL", "strength": 0.5, "explanation": "x",
-               "momentum_5": 0.0, "momentum_10": 0.0}
-        ep = EnsemblePredictor({"model_accuracy": 0.5})
-        r = ep._combine_predictions(ml, tech, mom, None, 100.0)
-        self.assertEqual(r["direction"], "NEUTRAL")
 
 
 class TestEvalHorizon(unittest.TestCase):

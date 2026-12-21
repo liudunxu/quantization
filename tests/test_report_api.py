@@ -203,6 +203,17 @@ class TestReportApi(unittest.TestCase):
         self.assertIn("样本不足或尚未到期", card)
         self.assertIn("不是已验证胜率", card)
 
+    def test_sort_targets_signals_table_not_the_first_card_table(self):
+        rows = [{"stock_code": "X", "direction": "UP", "trend_gap": 0.1}]
+        review = {"review": {"date": "2026-12-14", "n": 1, "hits": 1,
+                             "rows": [{"code": "X", "predicted": 1, "actual": 0.01,
+                                       "hit": True}]}}
+        html = build_report.build(rows, "2026-12-15 08:00", "2026-12-16", review=review)
+        self.assertIn("<table id='signals'>", html)
+        self.assertIn("getElementById('signals')", html)
+        # The review card really does emit a table before the signals table.
+        self.assertLess(html.index("<table"), html.index("<table id='signals'>"))
+
     def test_partial_shadow_run_discloses_sample_size(self):
         decisions = {"model": "m", "session": "2026-12-18", "sampled": 30, "items": [{
             "code": "X", "direction": "UP", "probability_up": 0.6, "target_date": "2026-12-21",

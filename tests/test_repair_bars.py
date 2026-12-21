@@ -18,14 +18,14 @@ class TestMissingDates(unittest.TestCase):
             ["2026-12-01", "2026-12-02", "2026-12-07", "2026-12-08"])})
         cal = pd.DatetimeIndex(pd.bdate_range("2026-12-01", "2026-12-08"))
         with mock.patch("scripts.repair_bars.get_bars", return_value=stored):
-            got = missing_dates("X", cal, 30)
+            got = missing_dates("X", cal)
         want = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2026-12-03", "2026-12-04")]
         self.assertEqual([d.strftime("%Y-%m-%d") for d in got], want)
 
     def test_empty_store_has_nothing_to_repair(self):
         cal = pd.DatetimeIndex(pd.bdate_range("2026-12-01", "2026-12-08"))
         with mock.patch("scripts.repair_bars.get_bars", return_value=pd.DataFrame()):
-            self.assertEqual(missing_dates("X", cal, 30), [])
+            self.assertEqual(missing_dates("X", cal), [])
 
 
 if __name__ == "__main__":

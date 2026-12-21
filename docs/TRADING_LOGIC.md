@@ -27,8 +27,7 @@ flowchart TD
     B --> C[特征工程<br/>200+ 维 · 无未来函数]
     C --> D[标签 create_labels<br/>未来收益硬门槛]
     D --> E[模型训练<br/>CatBoost 集成 + 特征选择]
-    E --> F[EnsemblePredictor<br/>加权投票 + 置信度校准]
-    F --> G[方向 + 置信度 + 趋势信号<br/>trend_ma50 / momentum_20d]
+    E --> G[方向 + 置信度 + 趋势信号<br/>trend_ma50 / momentum_20d]
     G --> H[交互应用<br/>单股 / 批量 / 市场状态]
     G --> I[每日信号页<br/>趋势排序 + 市场状态横幅]
     J[watchlist 篮子] --> K[market_regime<br/>等权篮子 vs MA50/100/200]
@@ -130,11 +129,12 @@ flowchart LR
 
 ---
 
-## 5. 预测与信号融合（`src/predictors/ensemble_predictor.py`）
+## 5. 预测与信号融合（历史，代码已删除）
 
-> **⚠️ 本节描述的代码已不在预测链路中。** `scripts/predict.py` 里 `model = None`，
-> `EnsemblePredictor.predict()` 不会被调用；`src/models/*` 与本文件目前只被测试覆盖。
-> 线上方向逻辑见 §6。保留本节仅作历史参考。
+> **⚠️ 本节描述的代码已删除。** `scripts/predict.py` 里 `model = None`，
+> `EnsemblePredictor.predict()` 从不会被调用，因此 2026-12-21 移除了
+> `src/predictors/ensemble_predictor.py`（约 1100 行）及其测试；线上方向逻辑见 §6。
+> 保留本节仅作历史参考。
 
 加权投票（**同源信号合并，避免重复计权**）：
 
@@ -520,7 +520,6 @@ A 股等权篮子，次日方向（`scripts/calendar_signal.py` 上线为日历�
 | `scripts/prediction_strategies.py` | 个股/市场预测策略配置 |
 | `src/models/trainer.py` | `create_labels` + CatBoost 集成 + `predict_scores` |
 | `src/features/combinator.py` | 特征合并（时区/后缀/防泄漏） |
-| `src/predictors/ensemble_predictor.py` | 加权投票 + 置信度校准 |
 | `src/predictors/technical_signals.py` | 技术信号生成 |
 | `src/pipelines/` | 数据 / 模型流水线 |
 | `src/data_providers/` | 多源数据获取 |

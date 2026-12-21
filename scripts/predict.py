@@ -39,7 +39,6 @@ from src.data_providers.fetch_stock_data import reference_date
 from src.display import PredictionFormatter
 from src.features.index_features import extract_index_features, get_index_name
 from src.pipelines import DataPipeline, ModelPipeline
-from src.predictors import EnsemblePredictor
 from src.utils import (
     StockInfo,
     StockInfoResolver,
@@ -441,19 +440,7 @@ def run_prediction(
             if current_price is None:
                 current_price = df["close"].iloc[-1]
 
-    ensemble_predictor = EnsemblePredictor({
-        "ml_weight": ml_weight,
-        "technical_weight": technical_weight,
-        "momentum_weight": momentum_weight,
-        "model_accuracy": accuracy,
-    })
-
-    prediction = (ensemble_predictor.predict(model, df, current_price, fast_mode=fast_mode)
-                  if model is not None else {})
-    # current_price (and support/resistance) used to be emitted only by
-    # EnsemblePredictor, which is never called now that model is None — every
-    # page showed 0.00 / "-". Write it here.
-    prediction["current_price"] = current_price
+    prediction = {"current_price": current_price}
     # Technical factors are independent of the ML model and must still be emitted
     # even though the model itself is removed. Always run the full check set so
     # the interactive app and the daily page show the same factors.

@@ -25,7 +25,7 @@ from src.data_providers import fetch_stock_data  # noqa: E402
 from src.data_providers.supabase_store import get_bars, upsert_rows  # noqa: E402
 
 
-def missing_dates(code, cal, days):
+def missing_dates(code, cal):
     stored = get_bars(code)
     if stored.empty:
         return []
@@ -47,7 +47,7 @@ def main():
     total_filled = 0
     for c in load_watchlist()[:args.max_stocks]:
         try:
-            missing = missing_dates(c, cal, args.days)
+            missing = missing_dates(c, cal)
             if not missing:
                 continue
             df = fetch_stock_data(c, days=args.days)

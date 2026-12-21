@@ -137,7 +137,7 @@ TEMPLATE = """<!DOCTYPE html>
   if (lag > 1) {{
     warn('⚠️ 数据日期 ' + refDate + ' 比生成日期落后 ' + lag + ' 个工作日（若非长假，请检查数据源是否失效）。');
   }}
-  const table = document.querySelector('table');
+  const table = document.getElementById('signals');
   if (!table) return;
   const ths = table.querySelectorAll('th[data-i]');
   let sortI = 3, desc = true;  // 默认: 趋势MA50强度降序（实测比ML更准）
@@ -173,12 +173,6 @@ TEMPLATE = """<!DOCTYPE html>
 
 
 DIR_RANK = {"UP": 2, "NEUTRAL": 1, "DOWN": 0}  # sort order for the 方向 column
-
-
-def dir_text(d):
-    return {"UP": "看涨", "DOWN": "看跌", "NEUTRAL": "中性"}.get(
-        (d or "NEUTRAL").upper(), d or "-"
-    )
 
 
 def _coverage(rows, regime, review):
@@ -779,7 +773,7 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             "<div class='legend'>「实时记录 1 日命中率」= 该指标实际发出的历史信号方向与次日收盘到收盘涨跌一致的比例，"
             "来自持久化信号台账（样本 ≥30 才显示命中率；不含交易成本，也不是可执行收益）。"
             "标「滞后」的行数据未更新到最新收盘，其预测日早于基准，不作为当日参考。</div>"
-            "<table><thead><tr>"
+            "<table id='signals'><thead><tr>"
             "<th data-i='0'>代码</th><th data-i='1'>名称</th><th data-i='2'>方向</th>"
             "<th data-i='3'>趋势方向（vs MA50）</th><th data-i='4'>20日动量</th>"
             "<th>主要因素</th>"

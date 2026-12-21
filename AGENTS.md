@@ -20,7 +20,7 @@ src/
 ├── data_providers/  # 数据获取（一个文件一个源）
 ├── features/        # 特征工程（一个文件一类特征）
 ├── models/          # create_labels + 模型训练/集成
-├── predictors/      # EnsemblePredictor + 技术信号
+├── predictors/      # 技术信号 + 指标说明
 ├── pipelines/       # 数据 / 模型流水线
 ├── display/         # 输出格式化
 ├── notification/    # 通知
@@ -41,7 +41,6 @@ supabase/            # Supabase 建表与索引 SQL
 | `scripts/prediction_strategies.py` | 个股/市场预测策略配置 |
 | `src/models/trainer.py` | `create_labels` + CatBoost 集成 |
 | `src/features/combinator.py` | 特征合并（时区/后缀/防泄漏） |
-| `src/predictors/ensemble_predictor.py` | 加权投票 + 置信度校准（**已不在预测链路，仅测试覆盖**） |
 | `src/utils/trading_calendar.py` | 真实交易日历（`target_date`） |
 | `src/data_providers/supabase_store.py` | 远端 bar/台账存储（分页读取、分批写入、重试） |
 | `src/data_providers/api_cache.py` | Supabase `api_cache` 读穿缓存（TTL、故障降级） |
