@@ -14,7 +14,11 @@ that is exactly when the next provider takes over.
 import json
 import os
 import sys
+import time
+import urllib.error
 import urllib.request
+
+RETRYABLE = (429, 500, 502, 503, 504)
 
 PROVIDERS = (
     {
@@ -55,8 +59,28 @@ def _chat_once(provider, prompt, max_tokens, temperature, json_mode, timeout):
         provider["url"], data=json.dumps(payload, ensure_ascii=False).encode(), method="POST",
         headers={"Authorization": f"Bearer {os.environ[provider['env']].strip()}",
                  "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as response:
-        data = json.loads(response.read().decode("utf-8", "replace"), strict=False)
+    # One bounded retry for transient faults (rate limit, 5xx, network) before
+    # failing over: a single blip should not move the call to a paid provider.
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as response:
+                data = json.loads(response.read().decode("utf-8", "replace"), strict=False)
+            break
+        except urllib.error.HTTPError as e:
+            if e.code not in RETRYABLE or attempt:
+                raise
+            retry_after = 0.0
+            try:
+                retry_after = float(e.headers.get("Retry-After") or 0)
+            except (TypeError, ValueError):
+                pass
+            delay = min(retry_after, 10.0) or 1.5 * (attempt + 1)
+            print(f"  {provider['name']} HTTP {e.code}; retry in {delay:.1f}s", file=sys.stderr)
+            time.sleep(delay)
+        except (urllib.error.URLError, TimeoutError):
+            if attempt:
+                raise
+            time.sleep(1.5)
     choice = (data.get("choices") or [{}])[0]
     content = ((choice.get("message") or {}).get("content") or "").strip()
     if not content:
