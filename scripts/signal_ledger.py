@@ -43,7 +43,7 @@ from src.predictors.indicator_guide import INDICATORS  # noqa: E402
 
 ROOT = Path(__file__).parent.parent
 LEDGER = ROOT / "ledger" / "signal_opinions.jsonl"
-HORIZONS = (1, 5, 10)
+HORIZONS = (1, 5, 10, 20)
 MIN_SAMPLES = 30
 WARMUP = 60
 
