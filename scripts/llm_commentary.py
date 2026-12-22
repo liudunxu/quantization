@@ -182,7 +182,8 @@ def main():
         def generate():
             if use_deepseek:
                 try:
-                    text, used = llm_providers.chat(prompt)
+                    # Reasoning models spend part of the budget on thinking.
+                    text, used = llm_providers.chat(prompt, max_tokens=2000)
                     return {"text": text, "model": used}
                 except Exception as e:
                     if not keys:

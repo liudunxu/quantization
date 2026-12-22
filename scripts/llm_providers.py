@@ -20,14 +20,14 @@ PROVIDERS = (
     {
         "name": "minimax", "env": "MINIMAX_API_KEY", "model": "DeepSeek-Flash",
         "url": "https://api.minimax.io/v1/chat/completions",
-        "json_extra": {},
+        "extra": {},
     },
     {
         "name": "deepseek", "env": "DEEPSEEK_API_KEY", "model": "deepseek-flash",
         "url": "https://api.deepseek.com/chat/completions",
         # Flash reasons by default; the thinking tokens can eat the whole budget
         # and leave content empty, and a one-step judgement needs none.
-        "json_extra": {"thinking": {"type": "disabled"}},
+        "extra": {"thinking": {"type": "disabled"}},
     },
 )
 
@@ -47,7 +47,10 @@ def _chat_once(provider, prompt, max_tokens, temperature, json_mode, timeout):
     }
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
-        payload.update(provider["json_extra"])
+    # DeepSeek reasons by default and can spend the whole budget on thinking,
+    # which returns empty content; MiniMax gets no such switch, so callers
+    # must leave room for reasoning in max_tokens.
+    payload.update(provider["extra"])
     req = urllib.request.Request(
         provider["url"], data=json.dumps(payload, ensure_ascii=False).encode(), method="POST",
         headers={"Authorization": f"Bearer {os.environ[provider['env']].strip()}",

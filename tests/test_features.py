@@ -128,7 +128,7 @@ class TestPriceFeatureCacheSession(unittest.TestCase):
         cache.delete_by_type.assert_called_once_with("600000.SH", "technical")
         self.assertEqual(str(out["date"].max().date()), "2026-12-11")
     def test_raw_incremental_cache_drops_intraday_row(self):
-        from src.features.technical import TechnicalFeatures
+        from src.features.technical import OVERLAP_BARS, TechnicalFeatures
         raw = pd.DataFrame({"date": pd.bdate_range(end="2026-12-14", periods=5),
                             "close": [1.0] * 5})
         completed = pd.DataFrame({"date": pd.bdate_range(end="2026-12-11", periods=15),
@@ -140,7 +140,11 @@ class TestPriceFeatureCacheSession(unittest.TestCase):
                         return_value="2026-12-11"), \
              mock.patch("src.features.technical.fetch_stock_data", return_value=completed) as fetch:
             out = tech._fetch_with_incremental("600000.SH", days=4)
-        self.assertEqual(fetch.call_args.kwargs["days"], 15)
+        # The incremental window is measured from the real today, so it cannot
+        # be a hardcoded constant without breaking on the next day.
+        expected = max((pd.Timestamp.today().normalize() - pd.Timestamp("2026-12-11")).days + 5,
+                       OVERLAP_BARS)
+        self.assertEqual(fetch.call_args.kwargs["days"], expected)
         stored = cache.set.call_args.args[2]
         self.assertLessEqual(stored["date"].max(), pd.Timestamp("2026-12-11"))
         self.assertEqual(str(out["date"].max().date()), "2026-12-11")
