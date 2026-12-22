@@ -39,6 +39,7 @@ supabase/            # Supabase 建表与索引 SQL
 | `scripts/market_regime.py` | 市场状态 + 建议仓位（等权篮子趋势风控） |
 | `scripts/llm_decisions.py` | OpenRouter 决策模型：影子方向台账 + 公告重要性研究 |
 | `scripts/llm_providers.py` | LLM 供应商链：MiniMax 托管 DeepSeek-Flash → DeepSeek 官方 API → OpenRouter（点评与决策研究共用） |
+| `scripts/ic_research.py` | 横截面 RankIC 研究（评分排序力，只读，不改发布信号） |
 | `scripts/prediction_strategies.py` | 个股/市场预测策略配置 |
 | `src/models/trainer.py` | `create_labels` + CatBoost 集成 |
 | `src/features/combinator.py` | 特征合并（时区/后缀/防泄漏） |

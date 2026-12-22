@@ -207,7 +207,9 @@ flowchart LR
   模式输出并在代码里校验概率区间与选项（DeepSeek 需关闭 thinking，否则推理耗尽 token 预算），
   AI 点评走同一链路。每日页以默认折叠的「AI 决策研究」卡展示本次影子方向、
   1 日评分样本/命中率/基线超额及公告重要性，`api.json` 同步提供 `decisions`、`decision_stats`、
-  `news_decisions`；缺少可选文件时不显示卡片。
+  `news_decisions`；缺少可选文件时不显示卡片。首屏另有 20 日相对强弱排名（评分 = 价格 vs MA50，
+  前 15 名含因子分项）：横截面研究（`scripts/ic_research.py`，40 只、250 日、收盘到收盘、未含成本）
+  显示该评分 1 日 RankIC≈0.005、20 日≈0.08，故 1 日方向标注为研究口径，台账评估周期扩为 1/5/10/20 日。
 - **昨日复盘 + 可执行模拟**（`scripts/review.py`，同一趟开盘前运行）：台账里额外记录页面主信号
   （`indicator="_trend"`），复盘取**最近一个已有结果的日期**；收盘到收盘命中率单独保留为研究口径，
   并披露 `emitted/scored/missing` 和按市场、UP/DOWN 分组结果。

@@ -214,6 +214,19 @@ class TestReportApi(unittest.TestCase):
         # The review card really does emit a table before the signals table.
         self.assertLess(html.index("<table"), html.index("<table id='signals'>"))
 
+    def test_strength_card_ranks_by_score_and_marks_daily_direction_research(self):
+        rows = [
+            {"stock_code": "A", "stock_name": "甲", "direction": "UP", "trend_gap": 0.02,
+             "momentum_20d": 0.03, "bullish_factors": ["均线多头"]},
+            {"stock_code": "B", "stock_name": "乙", "direction": "DOWN", "trend_gap": 0.10,
+             "momentum_20d": 0.08, "bullish_factors": ["<b>放量</b>"]},
+        ]
+        page = build_report.build(rows, "2026-12-22 08:00", "2026-12-23")
+        self.assertIn("20 日相对强弱排名", page)
+        self.assertIn("1 日看涨/看跌仅作研究口径", page)
+        self.assertLess(page.index(">乙<"), page.index(">甲<"))  # higher score ranks first
+        self.assertIn("&lt;b&gt;放量&lt;/b&gt;", page)
+
     def test_partial_shadow_run_discloses_sample_size(self):
         decisions = {"model": "m", "session": "2026-12-18", "sampled": 30, "items": [{
             "code": "X", "direction": "UP", "probability_up": 0.6, "target_date": "2026-12-21",

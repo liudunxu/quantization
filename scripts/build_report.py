@@ -98,6 +98,7 @@ TEMPLATE = """<!DOCTYPE html>
   {review}
   {commentary}
   {decision_research}
+  {strength}
   <div class="card">
     {table}
   </div>
@@ -688,6 +689,38 @@ def decision_research_card(decisions, decision_stats, news_decisions, rows):
     )
 
 
+def strength_card(rows):
+    """20-day relative-strength ranking: the score ranks cross-sectionally, not daily."""
+    scored = [r for r in rows if r.get("trend_gap") is not None]
+    if not scored:
+        return ""
+    body = []
+    ranked = sorted(scored, key=lambda r: r["trend_gap"], reverse=True)[:15]
+    for i, r in enumerate(ranked, 1):
+        m20 = r.get("momentum_20d")
+        m20_str = f"{m20:+.1%}" if m20 is not None else "-"
+        factors = "；".join((r.get("bullish_factors") or [])[:2])
+        if not factors:
+            factors = "；".join((r.get("bearish_factors") or [])[:2])
+        body.append(
+            f"<tr><td>{i}</td><td>{html.escape(str(r.get('stock_code') or ''))}</td>"
+            f"<td class='name'>{html.escape(str(r.get('stock_name') or ''))}</td>"
+            f"<td>{r['trend_gap']:+.1%}</td><td>{m20_str}</td>"
+            f"<td class='factors'>{html.escape(factors)}</td></tr>"
+        )
+    return (
+        "<div class='card' style='margin-bottom:16px'>"
+        "<div style='font-size:13px;color:var(--muted);margin-bottom:6px'>"
+        "20 日相对强弱排名（前 15） · 评分 = 收盘价相对自身 MA50 的偏离，不是上涨概率</div>"
+        "<div class='legend'>横截面研究（40 只、250 个交易日、收盘到收盘、未含成本）：该评分 "
+        "1 日 RankIC≈0.005、20 日≈0.08——排序力在月级而不在日级，因此本页以相对强弱为主，"
+        "下方 1 日看涨/看跌仅作研究口径。排名不构成收益承诺，样本有幸存者偏差。</div>"
+        "<table><thead><tr><th>#</th><th>代码</th><th>名称</th><th>评分(vs MA50)</th>"
+        "<th>20日动量</th><th>主要因素</th></tr></thead>"
+        f"<tbody>{''.join(body)}</tbody></table></div>"
+    )
+
+
 def build(rows, generated, target, regime=None, commentary=None, signal_stats=None,
           review=None, hk_gap=None, etf_volume=None, reference=None, calendar=None,
           decisions=None, decision_stats=None, news_decisions=None, scan_failed=False):
@@ -788,7 +821,8 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                            commentary=commentary_card(commentary),
                            decision_research=decision_research_card(
                                decisions, decision_stats, news_decisions, rows),
-                           review=review_card(review),
+                           strength=strength_card(rows),
+                            review=review_card(review),
                            hk_gap=hk_gap_card(hk_gap),
                            etf_volume=etf_volume_card(etf_volume),
                            calendar=calendar_card(calendar))
