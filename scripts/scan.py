@@ -328,6 +328,18 @@ def main():
 
     results = results[:args.top]
 
+    # Persist the full daily scan so a later failed run can fall back to it.
+    # Empty results never overwrite a good snapshot; zone-filtered scans are
+    # subsets and must not replace the full-watchlist artifact either.
+    if results and not args.zone and os.environ.get("SUPABASE_URL") \
+            and os.environ.get("SUPABASE_KEY"):
+        try:
+            from src.data_providers.supabase_store import save_snapshot
+            save_snapshot("signals", results)
+        except Exception as e:
+            print(f"warning: signals snapshot failed: {type(e).__name__}: {e}",
+                  file=sys.stderr)
+
     if args.output == "json":
         print(json.dumps(results, indent=2, ensure_ascii=False))
     else:

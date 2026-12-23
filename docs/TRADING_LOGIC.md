@@ -274,6 +274,16 @@ flowchart LR
 - 每日信号页顶部为白话「今日关注」摘要卡（市场强弱 + 关注度分级 + 一句话理由，零术语），
   专业内容（市场状态/复盘/AI 研究/全部信号表）默认折叠；交互应用经 `/market-regime` API 展示
   （缓存 1h、启动预热、并发去重）。
+- **关键数据持久化与降级**：每日扫描结果在 scan 末尾落 `snapshots(kind=signals)`（空结果与
+  `--zone` 过滤扫描不写，防覆盖全量好快照）；报告各区块 JSON 由 build_report 末尾落快照
+  （decisions/news_decisions 在 llm_decisions 源头落库）。任一步失败时 build_report 回退最近
+  成功快照：信号快照限 7 天内（`SIGNALS_FALLBACK_MAX_DAYS`，超期保留扫描失败页），页面顶部
+  琥珀横幅 + 摘要卡白话陈旧行 + 各卡「今日更新失败，此为 X 日快照」标注，api.json
+  `status=fallback` 且 `fallbacks={kind:date}`、coverage 降级；回退来的 kind 不再重复落今日快照。
+  工作流 env 步对缺失/空 signals.json 跳过冻结（continue-on-error），不再中止整个 job。
+  `api_cache` 在 fetch 失败时回退过期缓存（告警、不重写），过期但 fetch 成功仍用新值；
+  hk_gap 的 ADR 下载经 `api_cache`（12h、按 ticker 不带日期键），陈旧 ADR 被 gap_stats
+  新鲜度门槛拒掉，不会冒充当日跳空。无 SUPABASE env 时以上回退全部关闭，行为同直连。
 - **AI 市场点评**（`scripts/llm_commentary.py`，可选）：每次运行从 OpenRouter `/models` 实时筛选
   所有费用字段均为零的文本模型，按优选系列、发布时间、上下文长度排序，排除必须开启推理的模型后
   取前 3 个交给官方 `models` 回退机制；列表只含免费模型，避免回退到付费模型产生费用。自动模式关闭

@@ -10,7 +10,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from scripts.hk_gap import CAVEAT, gap_stats
+from scripts.hk_gap import CAVEAT, _us_returns, gap_stats
 
 
 def _stats(close, opens, adr):
@@ -72,6 +72,41 @@ class TestGapStats(unittest.TestCase):
     def test_caveat_states_non_tradable(self):
         self.assertIn("无法用于当日建仓", CAVEAT)
         self.assertIn("不含交易成本", CAVEAT)
+
+
+class TestUsReturnsCache(unittest.TestCase):
+    def test_download_serialized_without_nan_and_rebuilt(self):
+        dates = pd.bdate_range("2026-01-01", periods=5)
+        df = pd.DataFrame({"Close": [100.0, 101.0, 102.0, 103.0, 104.0]}, index=dates)
+        captured = {}
+
+        def fake_cache(provider, key, ttl, fetch, cache_when=None):
+            payload = fetch()
+            captured["payload"] = payload
+            return payload
+
+        with mock.patch("scripts.hk_gap.yf.download", return_value=df), \
+             mock.patch("scripts.hk_gap.cached_json", side_effect=fake_cache):
+            s = _us_returns("TCEHY")
+        self.assertEqual(len(s), 4)  # leading pct_change NaN dropped before caching
+        self.assertFalse(s.isna().any())
+        self.assertEqual(captured["payload"]["index"][0], "2026-01-02")
+        self.assertAlmostEqual(s.iloc[0], 0.01, places=9)
+
+    def test_stale_cache_rebuilds_series_without_download(self):
+        payload = {"index": ["2026-01-02", "2026-01-05"], "values": [0.01, -0.02]}
+        with mock.patch("scripts.hk_gap.yf.download") as dl, \
+             mock.patch("scripts.hk_gap.cached_json", return_value=payload):
+            s = _us_returns("TCEHY")
+        dl.assert_not_called()
+        self.assertEqual(list(s.values), [0.01, -0.02])
+        self.assertEqual(s.index[0], pd.Timestamp("2026-01-02"))
+
+    def test_empty_download_returns_none(self):
+        with mock.patch("scripts.hk_gap.yf.download", return_value=pd.DataFrame()), \
+             mock.patch("scripts.hk_gap.cached_json",
+                        side_effect=lambda p, k, t, f, cache_when=None: f()):
+            self.assertIsNone(_us_returns("TCEHY"))
 
 
 if __name__ == "__main__":

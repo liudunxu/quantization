@@ -25,6 +25,7 @@ import pandas as pd  # noqa: E402
 import yfinance as yf  # noqa: E402
 
 from src.data_providers import fetch_stock_data  # noqa: E402
+from src.data_providers.api_cache import cached_json  # noqa: E402
 from src.data_providers.fetch_stock_data import reference_date  # noqa: E402
 from src.utils.stock_info import STOCK_NAMES  # noqa: E402
 
@@ -38,14 +39,27 @@ CAVEAT = ("信号在美股收盘后（北京约 05:00）才产生，跳空在 09
 
 
 def _us_returns(ticker):
-    df = yf.download(ticker, start="2021-01-01", progress=False, auto_adjust=True)
-    if df is None or df.empty:
+    def fetch():
+        df = yf.download(ticker, start="2021-01-01", progress=False, auto_adjust=True)
+        if df is None or df.empty:
+            return None
+        idx = pd.to_datetime(df.index)
+        if idx.tz is not None:
+            idx = idx.tz_convert(None)
+        s = pd.Series(np.ravel(df["Close"].values), index=idx.normalize())
+        s = s[~s.index.duplicated(keep="last")].pct_change().dropna()
+        if s.empty:
+            return None
+        return {"index": [d.strftime("%Y-%m-%d") for d in s.index],
+                "values": [float(v) for v in s.values]}
+
+    # Keyed without a date so a rate-limited run can serve yesterday's ADR;
+    # gap_stats' freshness gate then refuses to forecast today's open from it.
+    payload = cached_json("yfinance-adr", f"adr-returns:{ticker}", 12 * 3600,
+                          fetch, cache_when=lambda p: bool(p and p.get("values")))
+    if not payload:
         return None
-    idx = pd.to_datetime(df.index)
-    if idx.tz is not None:
-        idx = idx.tz_convert(None)
-    s = pd.Series(np.ravel(df["Close"].values), index=idx.normalize())
-    return s[~s.index.duplicated(keep="last")].pct_change()
+    return pd.Series(payload["values"], index=pd.to_datetime(payload["index"]))
 
 
 def gap_stats(hk_close, hk_open, adr_ret):

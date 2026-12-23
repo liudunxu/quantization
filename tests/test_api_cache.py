@@ -61,6 +61,33 @@ class TestApiCache(unittest.TestCase):
         self.assertIn("open%20router", query)
         self.assertIn("a%2Fb%3Ac", query)
 
+    def test_fetch_failure_serves_expired_row_without_rewriting(self):
+        stale = {"payload": {"old": True}, "expires_at": "2000-01-01T00:00:00+00:00"}
+        fetch = mock.Mock(side_effect=RuntimeError("rate limited"))
+        with mock.patch.dict(os.environ, {"SUPABASE_URL": "https://example", "SUPABASE_KEY": "key"}), \
+             mock.patch.object(api_cache, "_read", return_value=None), \
+             mock.patch.object(api_cache, "_row", return_value=stale), \
+             mock.patch("src.data_providers.supabase_store.upsert_rows") as upsert:
+            result = api_cache.cached_json("x", "key", 60, fetch)
+        self.assertEqual(result, {"old": True})
+        upsert.assert_not_called()
+
+    def test_fetch_failure_without_any_row_raises(self):
+        fetch = mock.Mock(side_effect=RuntimeError("rate limited"))
+        with mock.patch.dict(os.environ, {"SUPABASE_URL": "https://example", "SUPABASE_KEY": "key"}), \
+             mock.patch.object(api_cache, "_read", return_value=None), \
+             mock.patch.object(api_cache, "_row", return_value=None):
+            with self.assertRaises(RuntimeError):
+                api_cache.cached_json("x", "key", 60, fetch)
+
+    def test_fetch_failure_with_unreadable_store_raises(self):
+        fetch = mock.Mock(side_effect=RuntimeError("rate limited"))
+        with mock.patch.dict(os.environ, {"SUPABASE_URL": "https://example", "SUPABASE_KEY": "key"}), \
+             mock.patch.object(api_cache, "_read", return_value=None), \
+             mock.patch.object(api_cache, "_row", side_effect=RuntimeError("store down")):
+            with self.assertRaises(RuntimeError):
+                api_cache.cached_json("x", "key", 60, fetch)
+
 
 if __name__ == "__main__":
     unittest.main()

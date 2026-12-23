@@ -106,6 +106,7 @@ TEMPLATE = """<!DOCTYPE html>
     <a class="active" href="./">每日信号</a>
     <a href="https://quantization.onrender.com/">交互应用 · 单股预测 / 批量扫描</a>
   </nav>
+  {stale_banner}
   {focus}
   <details id='pro-section'>
   <summary>专业研究区（市场状态 · 复盘 · AI 研究 · 全部信号）· 点击展开</summary>
@@ -193,6 +194,42 @@ TEMPLATE = """<!DOCTYPE html>
 
 
 DIR_RANK = {"UP": 2, "NEUTRAL": 1, "DOWN": 0}  # sort order for the 方向 column
+
+# A signals snapshot older than this is too stale to republish even with a
+# banner; the page keeps the explicit scan-failure block instead.
+SIGNALS_FALLBACK_MAX_DAYS = 7
+
+
+def _fallback_snapshot(kind, today, max_age_days=None):
+    """Last good snapshot of a kind, or None. Never raises: a store outage
+    must degrade to 'no fallback', not crash the report."""
+    if not (os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_KEY")):
+        return None
+    try:
+        from src.data_providers.supabase_store import load_snapshot
+        snap = load_snapshot(kind)
+    except Exception as e:
+        print(f"warning: snapshot fallback {kind} failed: {e}", file=sys.stderr)
+        return None
+    if not snap or not snap.get("payload"):
+        return None
+    if max_age_days is not None:
+        try:
+            age = (datetime.strptime(today, "%Y-%m-%d")
+                   - datetime.strptime(snap["date"], "%Y-%m-%d")).days
+        except (ValueError, KeyError, TypeError):
+            return None
+        if age < 0 or age > max_age_days:
+            return None
+    return snap
+
+
+def _stale_note(kind, fallbacks):
+    date = (fallbacks or {}).get(kind)
+    if not date:
+        return ""
+    return (f"<div class='legend' style='color:var(--warn)'>"
+            f"今日更新失败，此为 {html.escape(str(date))} 快照</div>")
 
 
 def _coverage(rows, regime, review):
@@ -817,7 +854,7 @@ def _focus_market_line(regime):
     return headline, parts, all_zero
 
 
-def focus_card(rows, regime, coverage, reference=None, scan_failed=False):
+def focus_card(rows, regime, coverage, reference=None, scan_failed=False, stale_date=None):
     """Plain-language 'what to watch today' card; jargon lives in the pro section."""
     headline, market_parts, all_zero = _focus_market_line(regime)
     head = ("<div style='font-size:20px;font-weight:700;margin-bottom:8px'>今日关注</div>"
@@ -825,6 +862,9 @@ def focus_card(rows, regime, coverage, reference=None, scan_failed=False):
     if market_parts:
         head += "<br>" + " · ".join(html.escape(p) for p in market_parts)
     head += "</div>"
+    if stale_date:
+        head += (f"<div class='why' style='color:var(--warn);font-size:13px;margin-top:6px'>"
+                 f"今天数据没更新成功，下面是 {html.escape(str(stale_date))} 的旧结果，仅供参考。</div>")
     if scan_failed:
         body = "<div class='why' style='font-size:14px;margin-top:10px'>扫描失败，今日无关注列表。</div>"
     elif not rows:
@@ -885,7 +925,8 @@ def focus_card(rows, regime, coverage, reference=None, scan_failed=False):
 
 def build(rows, generated, target, regime=None, commentary=None, signal_stats=None,
           review=None, hk_gap=None, etf_volume=None, reference=None, calendar=None,
-          decisions=None, decision_stats=None, news_decisions=None, scan_failed=False):
+          decisions=None, decision_stats=None, news_decisions=None, scan_failed=False,
+          fallbacks=None):
     if not rows:
         if scan_failed:
             table = (
@@ -974,21 +1015,39 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             "<th>主要因素</th>"
             "</tr></thead><tbody>" + "".join(body) + "</tbody></table>"
         )
+    fallbacks = fallbacks or {}
     coverage = _coverage(rows, regime, review)
+    if fallbacks:
+        coverage["degraded"] = True
+    signals_stale = fallbacks.get("signals")
+    stale_banner = ""
+    if signals_stale:
+        stale_banner = (
+            "<div style='background:rgba(240,185,11,.15);border:1px solid var(--warn);"
+            "color:var(--warn);padding:10px 14px;border-radius:8px;margin:0 0 12px;"
+            "font-size:13px;line-height:1.7'>⚠️ 今日更新失败：以下为 "
+            f"{html.escape(str(signals_stale))} 快照，非今日信号，请勿据此操作。</div>"
+        )
+    decision_note = (_stale_note("decisions", fallbacks)
+                     or _stale_note("decision_stats", fallbacks)
+                     or _stale_note("news_decisions", fallbacks))
     return TEMPLATE.format(date=generated[:10], generated=generated,
-                           target=target or "-", table=table,
+                           target=target or "-",
+                           table=_stale_note("signal_stats", fallbacks) + table,
                            reference=reference or "-",
-                           focus=focus_card(rows, regime, coverage, reference, scan_failed),
+                           stale_banner=stale_banner,
+                           focus=focus_card(rows, regime, coverage, reference, scan_failed,
+                                            stale_date=signals_stale),
                            action=action_summary(regime, review, coverage),
-                           regime=regime_card(regime),
-                           commentary=commentary_card(commentary),
-                           decision_research=decision_research_card(
+                           regime=_stale_note("regime", fallbacks) + regime_card(regime),
+                           commentary=_stale_note("commentary", fallbacks) + commentary_card(commentary),
+                           decision_research=decision_note + decision_research_card(
                                decisions, decision_stats, news_decisions, rows),
                            strength=strength_card(rows),
-                            review=review_card(review),
-                           hk_gap=hk_gap_card(hk_gap),
-                           etf_volume=etf_volume_card(etf_volume),
-                           calendar=calendar_card(calendar))
+                           review=_stale_note("review", fallbacks) + review_card(review),
+                           hk_gap=_stale_note("hk_gap", fallbacks) + hk_gap_card(hk_gap),
+                           etf_volume=_stale_note("etf_volume", fallbacks) + etf_volume_card(etf_volume),
+                           calendar=_stale_note("calendar", fallbacks) + calendar_card(calendar))
 
 
 def main():
@@ -1001,6 +1060,15 @@ def main():
     cst = timezone(timedelta(hours=8))
     now = datetime.now(cst)
     generated = now.strftime("%Y-%m-%d %H:%M")
+    fallbacks = {}
+    if not scan_ok:
+        snap = _fallback_snapshot("signals", generated[:10], SIGNALS_FALLBACK_MAX_DAYS)
+        if snap:
+            rows = [r for r in snap["payload"]
+                    if isinstance(r, dict) and "error" not in r]
+            fallbacks["signals"] = snap["date"]
+            print(f"warning: scan failed; republishing signals snapshot {snap['date']}",
+                  file=sys.stderr)
     # Data-driven anchor: the freshest bar any source returned. Clock-independent
     # (CI runner clocks can skew); pre-open runs all agree on yesterday's close.
     reference = max((r.get("prediction_date", "") for r in rows), default="")
@@ -1069,11 +1137,27 @@ def main():
             news_decisions = json.loads(Path(sys.argv[12]).read_text(encoding="utf-8"))
         except Exception as e:
             print(f"warning: could not read news decisions ({e})", file=sys.stderr)
-    coverage = _coverage(rows, regime, review)
+    payloads = {"regime": regime, "commentary": commentary, "signal_stats": signal_stats,
+                "review": review, "hk_gap": hk_gap, "etf_volume": etf_volume,
+                "calendar": calendar, "decisions": decisions,
+                "decision_stats": decision_stats, "news_decisions": news_decisions}
+    for kind in list(payloads):
+        if payloads[kind] is None:
+            snap = _fallback_snapshot(kind, generated[:10])
+            if snap:
+                payloads[kind] = snap["payload"]
+                fallbacks[kind] = snap["date"]
+    coverage = _coverage(rows, payloads["regime"], payloads["review"])
+    if fallbacks:
+        coverage["degraded"] = True
     (out_dir / "index.html").write_text(
-        build(rows, generated, target, regime, commentary, signal_stats, review,
-              hk_gap, etf_volume, reference, calendar, decisions, decision_stats,
-              news_decisions, scan_failed=not scan_ok),
+        build(rows, generated, target, payloads["regime"], payloads["commentary"],
+              payloads["signal_stats"], payloads["review"], payloads["hk_gap"],
+              payloads["etf_volume"], reference, payloads["calendar"],
+              payloads["decisions"], payloads["decision_stats"],
+              payloads["news_decisions"],
+              scan_failed=not scan_ok and "signals" not in fallbacks,
+              fallbacks=fallbacks),
         encoding="utf-8"
     )
     share = Path(__file__).parent.parent / "assets" / "share.png"
@@ -1084,16 +1168,19 @@ def main():
     (out_dir / "api.json").write_text(
         json.dumps({"generated": generated, "target": target,
                     "data_date": reference,
-                    "status": ("scan_failed" if not scan_ok
+                    "status": ("scan_failed" if (not scan_ok and "signals" not in fallbacks)
+                               else "fallback" if fallbacks
                                else "no_signals" if not rows
                                else "degraded" if coverage["degraded"] else "ok"),
+                    "fallbacks": fallbacks,
                     "coverage": coverage,
-                    "regime": regime, "commentary": commentary,
-                    "signal_stats": signal_stats,
-                    "review": (review or {}).get("review"),
-                    "hk_gap": hk_gap, "etf_volume": etf_volume,
-                    "calendar": calendar, "decisions": decisions,
-                    "decision_stats": decision_stats, "news_decisions": news_decisions,
+                    "regime": payloads["regime"], "commentary": payloads["commentary"],
+                    "signal_stats": payloads["signal_stats"],
+                    "review": (payloads["review"] or {}).get("review"),
+                    "hk_gap": payloads["hk_gap"], "etf_volume": payloads["etf_volume"],
+                    "calendar": payloads["calendar"], "decisions": payloads["decisions"],
+                    "decision_stats": payloads["decision_stats"],
+                    "news_decisions": payloads["news_decisions"],
                     "results": rows}, ensure_ascii=False),
         encoding="utf-8",
     )
@@ -1101,12 +1188,14 @@ def main():
     if os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_KEY"):
         from src.data_providers.supabase_store import save_snapshot
         day = generated[:10]
-        for kind, payload in (("regime", regime), ("commentary", commentary),
-                              ("signal_stats", signal_stats), ("review", review),
-                              ("hk_gap", hk_gap), ("etf_volume", etf_volume),
-                              ("calendar", calendar), ("decision_stats", decision_stats)):
+        for kind in ("regime", "commentary", "signal_stats", "review",
+                     "hk_gap", "etf_volume", "calendar", "decision_stats"):
+            # Never re-save a fallback payload as today's snapshot: that would
+            # launder stale data into a fresh date and defeat the age gate.
+            if kind in fallbacks:
+                continue
             try:
-                save_snapshot(kind, payload, date=day)
+                save_snapshot(kind, payloads[kind], date=day)
             except Exception as e:
                 print(f"warning: snapshot {kind} failed: {e}", file=sys.stderr)
 

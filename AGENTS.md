@@ -45,8 +45,8 @@ supabase/            # Supabase 建表与索引 SQL
 | `src/models/trainer.py` | `create_labels` + CatBoost 集成 |
 | `src/features/combinator.py` | 特征合并（时区/后缀/防泄漏） |
 | `src/utils/trading_calendar.py` | 真实交易日历（`target_date`） |
-| `src/data_providers/supabase_store.py` | 远端 bar/台账存储（分页读取、分批写入、重试） |
-| `src/data_providers/api_cache.py` | Supabase `api_cache` 读穿缓存（TTL、故障降级） |
+| `src/data_providers/supabase_store.py` | 远端 bar/台账/快照存储（分页读取、分批写入、重试、load_snapshot 回退读） |
+| `src/data_providers/api_cache.py` | Supabase `api_cache` 读穿缓存（TTL、故障降级、fetch 失败回退过期缓存） |
 | `src/data_providers/cninfo_provider.py` | 免 Key 巨潮 A/H 公司公告（事件审计与点评） |
 | `src/data_providers/hkma_provider.py` | 免 Key HKMA HIBOR / 银行体系流动性（研究上下文） |
 | `src/utils/cache.py` | 特征缓存（SQLite + 可选 Redis） |

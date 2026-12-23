@@ -145,6 +145,19 @@ def save_snapshot(kind, payload, date=None):
                        on_conflict="date,kind")
 
 
+def load_snapshot(kind, before=None):
+    """Most recent snapshot of a kind (optionally strictly before a date).
+
+    Returns {"date", "payload"} or None; store errors propagate so callers
+    can degrade explicitly instead of mistaking an outage for "no data".
+    """
+    q = f"?kind=eq.{kind}&select=date,payload&order=date.desc&limit=1"
+    if before:
+        q += f"&date=lt.{before}"
+    rows = get_rows("snapshots", q)
+    return rows[0] if rows else None
+
+
 BAR_FIELDS = ("open", "high", "low", "close", "volume")
 
 

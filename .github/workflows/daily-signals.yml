@@ -91,11 +91,19 @@ jobs:
           import json
           import os
           from collections import Counter
+          from pathlib import Path
 
+          # A failed scan leaves no (or an empty) signals.json. Skip freezing
+          # downstream reads instead of aborting the job: the report step can
+          # still publish the last good signals snapshot with a stale banner.
+          if not Path("signals.json").exists():
+              raise SystemExit(0)
           with open("signals.json", encoding="utf-8") as f:
               rows = json.load(f)
           if isinstance(rows, dict):
               rows = rows.get("results", [])
+          if not rows:
+              raise SystemExit(0)
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
               env.write("SUPABASE_ONLY=1\n")
               for market in ("a_share", "hk", "us"):
@@ -106,6 +114,7 @@ jobs:
                       session = min(counts, key=lambda date: (-counts[date], date))
                       env.write(f"SUPABASE_AS_OF_{market.upper()}={session}\n")
           PY
+        continue-on-error: true
       - name: Market regime (basket trend -> suggested exposure)
         run: python scripts/market_regime.py --execution-stats --out market_regime.json
         continue-on-error: true

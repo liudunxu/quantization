@@ -51,6 +51,14 @@ class TestWorkflows(unittest.TestCase):
                     "DEEPSEEK_API_KEY", "MINIMAX_API_KEY"):
             self.assertIn(key, env)
 
+    def test_env_step_survives_failed_scan(self):
+        doc = self._load(ROOT / ".github" / "workflows" / "daily-signals.yml")
+        steps = {s.get("name"): s for s in doc["jobs"]["scan"]["steps"]}
+        step = steps["Downstream reads validated Supabase bars only"]
+        self.assertTrue(step.get("continue-on-error"))
+        self.assertIn('Path("signals.json").exists()', step["run"])
+        self.assertIn("if not rows:", step["run"])
+
 
 if __name__ == "__main__":
     unittest.main()
