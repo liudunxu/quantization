@@ -32,7 +32,7 @@ TEMPLATE = """<!DOCTYPE html>
 <style>
   :root {{ --bg:#0f1419; --card:#1a2129; --border:#2a3441; --text:#e6e9ed;
            --muted:#8b98a5; --up:#f6465d; --down:#2ebd85; --accent:#4a9eff;
-           color-scheme:dark; }}
+           --warn:#f0b90b; color-scheme:dark; }}
   html {{ background:var(--bg); }}
   * {{ box-sizing:border-box; margin:0; padding:0; }}
   body {{ background:var(--bg); color:var(--text); padding:16px;
@@ -55,10 +55,23 @@ TEMPLATE = """<!DOCTYPE html>
   .f {{ margin:0 0 8px; }}
   .f:last-child {{ margin-bottom:0; }}
   .imp {{ display:inline-block; font-size:10px; padding:1px 5px; border-radius:4px;
-          margin-right:4px; color:#fff; }}
+          margin-right:4px; color:#fff; white-space:nowrap; }}
   .imp3 {{ background:var(--accent); }}
   .imp2 {{ background:rgba(74,158,255,.25); color:var(--accent); }}
   .imp1 {{ background:rgba(139,152,165,.25); color:var(--muted); }}
+  .tier-hot {{ background:var(--up); }}
+  .tier-warm {{ background:rgba(74,158,255,.25); color:var(--accent); }}
+  .tier-wait {{ background:rgba(139,152,165,.25); color:var(--muted); }}
+  .tier-risk {{ background:rgba(240,185,11,.25); color:var(--warn); }}
+  .focus-item {{ margin:0 0 10px; font-size:14px; }}
+  .focus-item:last-child {{ margin-bottom:0; }}
+  .focus-risk {{ margin:10px 0; font-size:14px; line-height:1.7; }}
+  #pro-section {{ margin-bottom:16px; }}
+  #pro-section > summary {{ cursor:pointer; font-size:14px; color:var(--muted);
+                            padding:12px 16px; background:var(--card);
+                            border:1px solid var(--border); border-radius:12px; }}
+  #pro-section > summary:hover {{ color:var(--text); border-color:var(--accent); }}
+  #pro-section[open] > summary {{ margin-bottom:12px; }}
   .why {{ color:var(--muted); font-size:11px; margin-top:2px; line-height:1.5; }}
   .legend {{ font-size:12px; color:var(--muted); margin:0 0 10px; line-height:2; }}
   footer {{ color:var(--muted); font-size:12px; text-align:center; margin:20px 0; }}
@@ -88,11 +101,16 @@ TEMPLATE = """<!DOCTYPE html>
 <div class="container">
   <h1>📈 每日股票信号</h1>
   <div class="sub" data-gen="{generated}" data-ref="{reference}">生成时间：{generated}（北京时间）· 数据日期：{reference} · 预测日：{target} ·
-    默认按<b>趋势MA50强度</b>排序 · 基于最新收盘研究<b>预测日</b>的收盘到收盘方向；开盘跳空无法由事后入场获得，A股新买入还受 T+1 限制 · 当前未证明扣费后具有正收益，不构成投资建议</div>
+    每天收盘后更新 · 仅供研究，不构成投资建议</div>
   <nav class="nav">
     <a class="active" href="./">每日信号</a>
     <a href="https://quantization.onrender.com/">交互应用 · 单股预测 / 批量扫描</a>
   </nav>
+  {focus}
+  <details id='pro-section'>
+  <summary>专业研究区（市场状态 · 复盘 · AI 研究 · 全部信号）· 点击展开</summary>
+  <div class='legend' style='margin:0 0 12px'>默认按<b>趋势MA50强度</b>排序 · 基于最新收盘研究<b>预测日</b>的收盘到收盘方向；
+    开盘跳空无法由事后入场获得，A股新买入还受 T+1 限制 · 当前未证明扣费后具有正收益，不构成投资建议</div>
   {action}
   {regime}
   {review}
@@ -105,6 +123,7 @@ TEMPLATE = """<!DOCTYPE html>
   {hk_gap}
   {etf_volume}
   {calendar}
+  </details>
   <footer>由 GitHub Actions 每日自动生成 · 点击表头排序 · 单股查询见上方「交互应用」 · <a href="api.json">JSON API</a></footer>
 </div>
 <script>
@@ -201,11 +220,18 @@ def _coverage(rows, regime, review):
     }
 
 
+def _exposure_values(regime):
+    """Suggested exposures of main markets + research baskets, in display order."""
+    markets = (regime or {}).get("markets") or {}
+    research = (regime or {}).get("research_baskets") or {}
+    return [float(m.get("suggested_exposure") or 0)
+            for m in list(markets.values()) + list(research.values())]
+
+
 def action_summary(regime, review, coverage):
     markets = (regime or {}).get("markets") or {}
     research = (regime or {}).get("research_baskets") or {}
-    exposures = [(name, float(m.get("suggested_exposure") or 0))
-                 for name, m in list(markets.items()) + list(research.items())]
+    exposures = list(zip(list(markets) + list(research), _exposure_values(regime)))
     all_zero = all(x == 0 for _, x in exposures)
     r = (review or {}).get("review") or {}
     execution = r.get("execution") or {}
@@ -299,8 +325,11 @@ def regime_card(payload):
     return (
         "<div class='card' style='margin-bottom:16px'>"
         "<div style='font-size:13px;color:var(--muted);margin-bottom:10px'>"
-        "Watchlist 篮子状态 · 建议仓位（等权趋势风控 + 波动率目标；宽基 ETF 为独立研究仓位。"
+        "Watchlist 篮子状态 · 建议仓位（趋势风控 + 波动率目标；宽基 ETF 为独立研究仓位。"
         "各卡含次日开盘调仓与换仓成本回溯，非收益承诺）</div>"
+        "<div class='legend'>篮子 = 各成分按自身首个有效收盘归一化后取均值（初始等股数、权重随涨幅漂移，"
+        "并非每日再平衡等权）：超额对构造敏感，回撤改善在多种构造下都成立，宽基 ETF 口径下超额较稳定"
+        "（口径对比见 docs/TRADING_LOGIC.md §8）。</div>"
         f"<div class='grid'>{''.join(cards)}</div></div>"
     )
 
@@ -721,6 +750,139 @@ def strength_card(rows):
     )
 
 
+FOCUS_TIER_CLASS = {"值得关注": "tier-hot", "可以留意": "tier-warm",
+                    "先观望": "tier-wait", "注意风险": "tier-risk"}
+FOCUS_TIER_ORDER = {"值得关注": 0, "可以留意": 1, "先观望": 2, "注意风险": 3}
+
+
+def _focus_tier(r):
+    """Attention tier from existing trend fields only — never a buy/sell call."""
+    if (r.get("direction") or "").upper() == "DOWN":
+        return "注意风险"
+    trend = r.get("trend_ma50")
+    gap = r.get("trend_gap")
+    if trend is None and gap is not None:
+        trend = "up" if gap > 0 else "down"
+    if trend == "down":
+        return "注意风险"
+    if trend == "up" and gap is not None:
+        return "值得关注" if (r.get("momentum_20d") or 0) > 0 else "可以留意"
+    return "先观望"
+
+
+def _focus_reason(r):
+    """One plain sentence about the past, never a prediction of tomorrow."""
+    gap = r.get("trend_gap")
+    m20 = r.get("momentum_20d")
+    tier = _focus_tier(r)
+    if tier == "先观望" or gap is None:
+        return "数据不足，暂不判断"
+    if tier == "注意风险":
+        return f"比平均持仓成本低{abs(gap):.0%}，走势偏弱"
+    if tier == "值得关注":
+        return f"近一个月涨{m20:.0%}，比平均持仓成本高{gap:.0%}，走势偏强"
+    if m20 is not None and m20 < 0:
+        return f"比平均持仓成本高{gap:.0%}，但近一个月回落{abs(m20):.0%}，强势减弱"
+    return "价格站在平均持仓成本上方，走势偏强"
+
+
+def _focus_market_line(regime):
+    markets = (regime or {}).get("markets") or {}
+    exposures = _exposure_values(regime)
+    all_zero = all(x == 0 for x in exposures)
+    if not markets:
+        return "市场数据缺失，今天先看风险", [], all_zero
+    parts = []
+    all_bull_full = True
+    for name, m in markets.items():
+        exp = float(m.get("suggested_exposure") or 0)
+        bull = m.get("regime") == "bull"
+        if exp == 0:
+            parts.append(f"{name}：偏弱，建议观望")
+            all_bull_full = False
+        elif bull and exp >= 0.99:
+            parts.append(f"{name}：偏强，可正常关注")
+        elif bull:
+            parts.append(f"{name}：偏强但波动大，宜轻仓")
+            all_bull_full = False
+        else:
+            parts.append(f"{name}：偏弱，宜轻仓或观望")
+            all_bull_full = False
+    if all_zero:
+        headline = "今天整体宜观望，少动为妙"
+    elif all_bull_full:
+        headline = "今天市场整体偏强"
+    else:
+        headline = "今天市场有强有弱，区别对待"
+    return headline, parts, all_zero
+
+
+def focus_card(rows, regime, coverage, reference=None, scan_failed=False):
+    """Plain-language 'what to watch today' card; jargon lives in the pro section."""
+    headline, market_parts, all_zero = _focus_market_line(regime)
+    head = ("<div style='font-size:20px;font-weight:700;margin-bottom:8px'>今日关注</div>"
+            f"<div style='font-size:15px;line-height:1.8'>{html.escape(headline)}")
+    if market_parts:
+        head += "<br>" + " · ".join(html.escape(p) for p in market_parts)
+    head += "</div>"
+    if scan_failed:
+        body = "<div class='why' style='font-size:14px;margin-top:10px'>扫描失败，今日无关注列表。</div>"
+    elif not rows:
+        body = "<div class='why' style='font-size:14px;margin-top:10px'>今日无信号，先观望。</div>"
+    else:
+        fresh = [r for r in rows
+                 if not (reference and r.get("prediction_date")
+                         and r["prediction_date"] < reference)]
+        watched, risky = [], []
+        for r in fresh:
+            tier = _focus_tier(r)
+            if tier == "注意风险":
+                risky.append(r)
+            elif tier in ("值得关注", "可以留意"):
+                watched.append(r)
+        watched.sort(key=lambda r: (FOCUS_TIER_ORDER[_focus_tier(r)],
+                                    -(r.get("trend_gap") or 0)))
+        risky.sort(key=lambda r: r.get("trend_gap") if r.get("trend_gap") is not None else 999)
+        items = []
+        for r in watched[:5]:
+            tier = _focus_tier(r)
+            code = str(r.get("stock_code") or "")
+            name = str(r.get("stock_name") or STOCK_NAMES.get(code) or code)
+            items.append(
+                f"<div class='focus-item'><span class='imp {FOCUS_TIER_CLASS[tier]}'>{tier}</span>"
+                f"<b>{html.escape(name)}</b> <span class='why'>{html.escape(code)}</span>"
+                f"<div class='why'>{html.escape(_focus_reason(r))}</div></div>"
+            )
+        risk_line = ""
+        if risky:
+            names = "、".join(
+                html.escape(str(r.get("stock_name") or r.get("stock_code") or ""))
+                for r in risky[:3])
+            risk_line = (f"<div class='focus-risk'><span class='imp tier-risk'>注意风险</span>"
+                         f"走势偏弱：{names}</div>")
+        if watched:
+            label = "相对偏强（仅研究排序）" if all_zero else "最近走势偏强"
+            watch_block = (f"<div class='why' style='margin:10px 0 6px'>{label}</div>"
+                           + "".join(items))
+        else:
+            watch_block = ("<div class='why' style='margin-top:10px'>"
+                           "今日无值得关注的个股。</div>")
+        body = (risk_line + watch_block) if all_zero else (watch_block + risk_line)
+    if (coverage or {}).get("degraded"):
+        body += "<div class='why' style='color:var(--warn)'>数据不完整，仅供参考。</div>"
+    legend = ("<div class='why' style='margin-top:10px'>平均持仓成本 ≈ 过去两个多月买入者的平均成本"
+              "（近50个交易日均价）；近一个月 = 近20个交易日。</div>")
+    footer = ("<div class='why' style='margin-top:8px'>关注度只是研究排序，不是买卖建议。"
+              "单日涨跌接近抛硬币，这份强弱排序更适合按月度看。"
+              "当前未证明扣费后具有正收益，不构成投资建议。</div>"
+              "<div style='margin-top:8px;font-size:12px'>"
+              "<a href='#pro-section' style='color:var(--accent)' "
+              "onclick=\"document.getElementById('pro-section').open=true\">"
+              "老用户？展开专业数据 ↓</a></div>")
+    return ("<div class='card' style='margin-bottom:16px;border-color:var(--accent)'>"
+            + head + body + legend + footer + "</div>")
+
+
 def build(rows, generated, target, regime=None, commentary=None, signal_stats=None,
           review=None, hk_gap=None, etf_volume=None, reference=None, calendar=None,
           decisions=None, decision_stats=None, news_decisions=None, scan_failed=False):
@@ -816,6 +978,7 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
     return TEMPLATE.format(date=generated[:10], generated=generated,
                            target=target or "-", table=table,
                            reference=reference or "-",
+                           focus=focus_card(rows, regime, coverage, reference, scan_failed),
                            action=action_summary(regime, review, coverage),
                            regime=regime_card(regime),
                            commentary=commentary_card(commentary),

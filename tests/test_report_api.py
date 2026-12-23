@@ -224,7 +224,10 @@ class TestReportApi(unittest.TestCase):
         page = build_report.build(rows, "2026-12-22 08:00", "2026-12-23")
         self.assertIn("20 日相对强弱排名", page)
         self.assertIn("1 日看涨/看跌仅作研究口径", page)
-        self.assertLess(page.index(">乙<"), page.index(">甲<"))  # higher score ranks first
+        # Scope to the strength card: the focus card above it orders by attention
+        # tier (risk first), not by score.
+        strength = page[page.index("20 日相对强弱排名"):]
+        self.assertLess(strength.index(">乙<"), strength.index(">甲<"))  # higher score ranks first
         self.assertIn("&lt;b&gt;放量&lt;/b&gt;", page)
 
     def test_partial_shadow_run_discloses_sample_size(self):

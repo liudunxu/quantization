@@ -126,10 +126,13 @@ def _execution_returns(open_basket, exposure, cost):
     return strategy[valid], ret[valid], turnover[valid]
 
 
-def basket_execution_stats(dfs, cost=0.002, spike_dates=()):
-    """Fractional basket research with next-open fills and turnover costs."""
-    close, _ = _basket_prices(dfs)
-    opens, _ = _basket_prices(dfs, "open")
+def execution_stats_from_series(close, opens, cost=0.002, spike_dates=()):
+    """Exposure-rule research on ready-made basket series.
+
+    Shared by the published basket and by the alternative basket definitions in
+    `scripts/basket_definition_research.py`, so every definition is measured with
+    the same rule, next-open fills and turnover cost.
+    """
     dates = close.index.intersection(opens.index)
     close = close.loc[dates]
     opens = opens.loc[dates]
@@ -195,8 +198,18 @@ def basket_execution_stats(dfs, cost=0.002, spike_dates=()):
         "excess_total_return": (strategy_metrics["total_return"]
                                 - benchmark_metrics["total_return"]),
         "caveat": ("当前 watchlist 分数仓位回溯；次日开盘调仓并按换仓比例扣费，"
-                   "未模拟整手、容量与冲击成本，存在幸存者偏差，非收益承诺。"),
+                   "未模拟整手、容量与冲击成本，存在幸存者偏差，非收益承诺。"
+                   "篮子为各成分按自身首个有效收盘归一化后取均值（初始等股数，权重随涨幅漂移，"
+                   "并非每日再平衡等权）；超额对篮子构造敏感，回撤改善在多种构造下都成立"
+                   "（见 docs/TRADING_LOGIC.md §8）。"),
     }
+
+
+def basket_execution_stats(dfs, cost=0.002, spike_dates=()):
+    """Fractional basket research with next-open fills and turnover costs."""
+    close, _ = _basket_prices(dfs)
+    opens, _ = _basket_prices(dfs, "open")
+    return execution_stats_from_series(close, opens, cost=cost, spike_dates=spike_dates)
 
 
 ETF_VOLUME = ("510300.SH", "510500.SH", "159915.SZ")
