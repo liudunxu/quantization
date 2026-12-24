@@ -45,23 +45,49 @@ class TestAggregate(unittest.TestCase):
         entry = aggregate(recs)["rsi"]["h5"]
         self.assertEqual(entry["n"], 29)
         self.assertIsNone(entry["hit_rate"])
-    def test_interval_uses_signal_dates_as_effective_sample(self):
-        from scripts.signal_ledger import _wilson_ci
-        # 300 opinions but only 5 signal dates: same-day calls are correlated,
-        # so the interval must not pretend to 300 independent observations.
+    def test_session_gate_hides_rate_when_few_signal_dates(self):
+        # 90 opinions look large, but coming from only 3 correlated signal days
+        # they must not be published under the default gate.
         recs = []
-        for i in range(5):
+        for i in range(3):
             date = f"2026-01-0{i + 1}"
-            recs += [("ma", 1, 1, 0.02, date)] * 30 + [("ma", 1, 1, -0.02, date)] * 30
+            recs += [("ma", 1, 1, 0.02, date)] * 20 + [("ma", 1, 1, -0.02, date)] * 10
         entry = aggregate(recs)["ma"]["h1"]
-        self.assertEqual(entry["n"], 300)
-        self.assertEqual(entry["sessions"], 5)
+        self.assertEqual(entry["n"], 90)
+        self.assertEqual(entry["sessions"], 3)
+        self.assertIsNone(entry["hit_rate"])
+        self.assertIsNone(entry["hit_rate_ci95"])
+        relaxed = aggregate(recs, min_sessions=3)["ma"]["h1"]
+        self.assertEqual(relaxed["hit_rate"], round(2 / 3, 4))
+
+    def test_interval_uses_cluster_robust_date_dispersion(self):
+        from scripts.signal_ledger import _wilson_ci
+        # 20 dates x 40 opinions: 10 dates all hit, 10 dates all miss. The pooled
+        # rate is 50%, and the day-level disagreement gives a wide interval.
+        recs = []
+        for i in range(20):
+            date = f"2026-01-{i + 1:02d}"
+            ret = 0.02 if i % 2 == 0 else -0.02
+            recs += [("ma", 1, 1, ret, date)] * 40
+        entry = aggregate(recs)["ma"]["h1"]
+        self.assertEqual(entry["n"], 800)
+        self.assertEqual(entry["sessions"], 20)
         self.assertEqual(entry["hit_rate"], 0.5)
-        pooled = _wilson_ci(150, 300)
-        width = entry["hit_rate_ci95"][1] - entry["hit_rate_ci95"][0]
-        self.assertGreater(width, (pooled[1] - pooled[0]) * 3)
-        self.assertLess(entry["hit_rate_ci95"][0], 0.25)
-        self.assertGreater(entry["hit_rate_ci95"][1], 0.75)
+        lo, hi = entry["hit_rate_ci95"]
+        pooled = _wilson_ci(400, 800)
+        self.assertLess(lo, 0.32)
+        self.assertGreater(hi, 0.68)
+        self.assertGreater(hi - lo, 3 * (pooled[1] - pooled[0]))
+
+    def test_identical_daily_hit_rates_give_tight_cluster_interval(self):
+        # Every date has exactly half hits: date-level variation is zero, unlike
+        # plugging pooled p into a Wilson formula with n=sessions.
+        recs = []
+        for i in range(20):
+            date = f"2026-01-{i + 1:02d}"
+            recs += [("ma", 1, 1, 0.02, date)] * 20 + [("ma", 1, 1, -0.02, date)] * 20
+        entry = aggregate(recs)["ma"]["h1"]
+        self.assertEqual(entry["hit_rate_ci95"], [0.5, 0.5])
 
     def test_records_without_dates_fall_back_to_opinion_count(self):
         recs = [("ma", 1, 1, 0.02)] * 50 + [("ma", 1, 1, -0.02)] * 50
@@ -518,15 +544,21 @@ class TestByMarketRegime(unittest.TestCase):
 
     def test_headline_split_by_market_and_regime(self):
         regimes = {("2026-12-01", "a_share"): "bull", ("2026-12-02", "hk"): "bear"}
-        out = by_market_regime(self._records(), regimes)
+        out = by_market_regime(self._records(), regimes, min_sessions=1)
         self.assertEqual(set(out), {"a_share", "hk", "us"})
         self.assertEqual(out["a_share"]["bull"]["hit_rate"], 1.0)
         self.assertEqual(out["a_share"]["all"]["n"], 30)
         self.assertEqual(out["hk"]["bear"]["hit_rate"], 0.0)
         self.assertEqual(out["hk"]["all"]["edge_vs_best_baseline"], -1.0)
 
+    def test_default_min_sessions_hides_single_date_market_bucket(self):
+        regimes = {("2026-12-01", "a_share"): "bull"}
+        out = by_market_regime(self._records(), regimes)
+        self.assertEqual(out["a_share"]["bull"]["n"], 30)
+        self.assertIsNone(out["a_share"]["bull"]["hit_rate"])
+
     def test_unknown_regime_and_small_bucket_hide_the_rate(self):
-        out = by_market_regime(self._records(), {})
+        out = by_market_regime(self._records(), {}, min_sessions=1)
         self.assertEqual(out["a_share"]["unknown"]["n"], 30)
         self.assertEqual(out["us"]["unknown"]["n"], 1)
         self.assertIsNone(out["us"]["unknown"]["hit_rate"])

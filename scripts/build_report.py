@@ -431,10 +431,11 @@ def _measured_indicators(signal_stats):
 
 
 def importance_tier(signal_stats, key, fallback):
-    """Measured 1-day hit rate decides the tier once there are >=30 samples.
+    """Measured 1-day hit rate decides the tier once published by the ledger.
 
-    >=55% high, 50-55% mid, <50% low. Below the sample gate, fall back to the
-    heuristic in indicator_guide (and the caller marks it as such).
+    >=55% high, 50-55% mid, <50% low; a negative edge vs the best constant
+    baseline always forces low. Unpublished rates fall back to the heuristic
+    in indicator_guide (and the caller marks it as heuristic).
     """
     h1 = (_measured_indicators(signal_stats).get(key or "") or {}).get("h1") or {}
     rate = h1.get("hit_rate")
@@ -454,18 +455,25 @@ def hit_rate_str(signal_stats, key):
     if not n:
         return ""
     rate = h1.get("hit_rate")
+    sessions = h1.get("sessions")
     if rate is None:
-        return f"<div class='why'>实测样本 {n}（不足 30，暂不给命中率）</div>"
+        min_samples = (signal_stats or {}).get("min_samples", 30)
+        min_sessions = (signal_stats or {}).get("min_sessions", 10)
+        lacks = []
+        if n < min_samples:
+            lacks.append(f"不足 {min_samples} 条")
+        if sessions is not None and min_sessions is not None and sessions < min_sessions:
+            lacks.append(f"仅 {sessions} 个信号日，不足 {min_sessions} 个")
+        detail = "，".join(lacks) or "样本尚未到期"
+        return f"<div class='why'>实测样本 {n} 条（{html.escape(detail)}，暂不给命中率）</div>"
     baseline = h1.get("best_baseline")
     edge = h1.get("edge_vs_best_baseline")
     suffix = (f"，最好恒定向基准 {baseline:.0%}，差 {edge:+.1%}"
               if baseline is not None and edge is not None else "")
+    # Cluster-robust interval groups same-day opinions by signal date.
     ci = h1.get("hit_rate_ci95")
-    sessions = h1.get("sessions")
-    # Same-day calls are correlated, so the interval uses signal dates as
-    # the effective sample size. Say so, or it reads as a tight bound.
-    scope = f"（按 {sessions} 个信号日）" if sessions else ""
-    ci_text = f"，95%CI{scope} {ci[0]:.0%}–{ci[1]:.0%}" if ci else ""
+    scope = f"按 {sessions} 个信号日聚类 " if sessions else ""
+    ci_text = f"，{scope}95%CI {ci[0]:.0%}–{ci[1]:.0%}" if ci else ""
     return f"<div class='why'>实时记录 1 日命中率 {rate:.0%}（n={n}{ci_text}）{suffix}</div>"
 
 
@@ -518,6 +526,16 @@ def etf_volume_card(payload):
         f"<td>{r['strategy_cagr']:+.1%} / {r['strategy_sharpe']:.2f}</td></tr>"
         for r in payload["rows"]
     )
+    skipped = payload.get("skipped") or []
+    skip_note = ""
+    if skipped:
+        items = "；".join(
+            f"{html.escape(str(s.get('name') or ''))}（{html.escape(str(s.get('code') or ''))}）："
+            f"{html.escape(str(s.get('reason') or '未满足样本条件'))}"
+            for s in skipped
+        )
+        skip_note = (f"<div class='legend' style='margin-top:6px'>未列出的 "
+                     f"{len(skipped)} 只：{items}</div>")
     return (
         "<div class='card' style='margin-bottom:16px'>"
         f"<div style='font-size:13px;color:var(--muted);margin-bottom:6px'>"
@@ -526,7 +544,7 @@ def etf_volume_card(payload):
         f"<div style='font-size:12px;color:var(--muted);margin-bottom:8px'>{html.escape(payload['caveat'])}</div>"
         "<table><thead><tr><th>代码</th><th>名称</th><th>数据日</th><th>今日量比</th><th>今日信号</th>"
         "<th>放量日次日P(涨)</th><th>次日均值</th><th>策略年化/Sharpe</th></tr></thead>"
-        f"<tbody>{rows}</tbody></table></div>"
+        f"<tbody>{rows}</tbody></table>{skip_note}</div>"
     )
 
 
@@ -644,7 +662,7 @@ def review_card(payload):
     return (
         "<div class='card' style='margin-bottom:16px'>"
         f"<div style='font-size:13px;color:var(--muted);margin-bottom:8px'>"
-        f"最近一次方向研究复盘 · {r['date']} · 收盘到收盘、未扣成本："
+        f"最近一次方向研究复盘 · 信号收盘日 {r['date']}（次日收盘结算）· 收盘到收盘、未扣成本："
         f"{r['hits']}/{n} 命中{rate_str} · {coverage}</div>"
         f"<div style='font-size:12px;color:var(--muted);margin-bottom:6px'>{groups}</div>"
         + (f"<div style='font-size:12px;color:var(--muted);margin-bottom:6px'>{rolling}</div>"
@@ -679,19 +697,20 @@ def decision_research_card(decisions, decision_stats, news_decisions, rows):
     sections, summary = [], []
     scored = stats.get("n") or 0
     min_samples = (decision_stats or {}).get("min_samples", 30)
+    min_sessions = (decision_stats or {}).get("min_sessions", 10)
     if decision_stats is not None:
-        summary.append(f"已评分 {scored}/{min_samples}")
+        summary.append(f"累计已评分 {scored} 条")
     if items or decision_stats:
-        progress = f"1 日已评分 {scored} 条，公布门槛 {min_samples} 条"
+        cur_sessions = stats.get("sessions") or 0
+        progress = (f"1 日累计已评分 {scored} 条 / {cur_sessions} 个信号日"
+                    f"（公布门槛 {min_samples} 条且 {min_sessions} 个信号日）")
         if stats.get("hit_rate") is not None:
             progress += f"；命中率 {stats['hit_rate']:.1%}"
             ci = stats.get("hit_rate_ci95")
             if ci:
-                progress += f"（95%CI {ci[0]:.0%}–{ci[1]:.0%}）"
+                progress += f"（95%CI {ci[0]:.0%}–{ci[1]:.0%}，按信号日聚类）"
             if stats.get("edge_vs_best_baseline") is not None:
                 progress += f"，相对最好恒定基线 {stats['edge_vs_best_baseline']:+.1%}"
-            if stats.get("sessions") is not None:
-                progress += f"，覆盖 {stats['sessions']} 个信号日"
         else:
             progress += "；样本不足或尚未到期，暂不公布命中率"
         content = [f"<div class='legend'>{html.escape(progress)}</div>"]
@@ -702,7 +721,16 @@ def decision_research_card(decisions, decision_stats, news_decisions, rows):
             partial = (f" · 抽样 {sampled} 条中作答 {len(items)} 条"
                        if sampled > len(items) else "")
             summary.insert(0, f"影子 {len(items)}/{sampled} 条" if partial else f"影子 {len(items)} 条")
-            model = html.escape(str((decisions or {}).get("model") or "-"))
+            model_counts = {}
+            for item in items:
+                m = item.get("model")
+                if m:
+                    model_counts[str(m)] = model_counts.get(str(m), 0) + 1
+            if model_counts:
+                model_label = "、".join(f"{m}（{n} 条）" for m, n in model_counts.items())
+            else:
+                model_label = str((decisions or {}).get("model") or "-")
+            model = html.escape(model_label)
             content.append(
                 f"<div class='legend'>模型 {model} · 信号日 {html.escape(str((decisions or {}).get('session') or '-'))}"
                 f"{partial} · UP {up} / DOWN {down}。P(涨) 是模型输出，不是已验证胜率；影子观点不参与主信号。</div>"
@@ -994,20 +1022,23 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                 f"<td data-v='{m20_v}' class='{m20_cls}'>{m20_str}</td>"
                 f"<td class='factors'>{factors}</td></tr>"
             )
+        min_samples = (signal_stats or {}).get("min_samples", 30)
+        min_sessions = (signal_stats or {}).get("min_sessions", 10)
+        gate_label = f"样本 ≥{min_samples} 条且 ≥{min_sessions} 个信号日"
         table = (
             "<div class='legend'>因素重要程度："
             "<span class='imp imp3'>高</span>1 日命中率 ≥55%　"
             "<span class='imp imp2'>中</span>50–55%　"
             "<span class='imp imp1'>低</span>&lt;50%　"
-            "（样本 ≥30 时按实时记录分档；不足则标「启发式」，按 趋势/确认/震荡 分类；"
-            "n=30 时 1 个样本即可翻转分档，仅供参考）</div>"
+            "（若跑输同期最好恒定方向基线，无论命中率多少一律为低；"
+            f"{gate_label}才按实时记录分档，不足则标「启发式」，按 趋势/确认/震荡 分类，仅供参考）</div>"
             "<div class='legend'>个股方向：统一使用<b>价格 vs 自身 MA50</b>。2026-12-15 全量 walk-forward 显示，"
             "A 股每股历史最佳规则反而低 0.10 个百分点，已改为固定 MA50 基线；当前未证明扣费后具有正收益。"
             "<b>ML 模型已从方向路径移除</b>（实测约 50%，≈抛硬币），信号一致或高置信筛选也未能稳定提高命中率。"
             "请勿把任何「置信度/趋势强度」当作上涨概率。</div>"
             f"{ledger_note(signal_stats)}{trend_baseline_warning(signal_stats)}"
             "<div class='legend'>「实时记录 1 日命中率」= 该指标实际发出的历史信号方向与次日收盘到收盘涨跌一致的比例，"
-            "来自持久化信号台账（样本 ≥30 才显示命中率；不含交易成本，也不是可执行收益）。"
+            f"来自持久化信号台账（{gate_label}才显示命中率，95%CI 按信号日聚类计算；不含交易成本，也不是可执行收益）。"
             "标「滞后」的行数据未更新到最新收盘，其预测日早于基准，不作为当日参考。</div>"
             "<table id='signals'><thead><tr>"
             "<th data-i='0'>代码</th><th data-i='1'>名称</th><th data-i='2'>方向</th>"

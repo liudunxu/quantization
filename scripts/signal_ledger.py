@@ -21,8 +21,10 @@ actually emitted that day. Live and replay evidence are aggregated separately.
 The legacy pooled indicators remain in the JSON for backward compatibility.
 
 Scoring follows the borrowed contract: the direction must match and the forward
-return must be non-zero (a zero return is a miss). A bucket publishes a rate only
-once it has >= MIN_SAMPLES evaluated opinions; otherwise only the count is shown.
+return must be non-zero (a zero return is a miss). Dated buckets publish a rate
+only once they have >= MIN_SAMPLES evaluated opinions across >= MIN_SESSIONS
+signal dates (undated legacy buckets need only MIN_SAMPLES opinions); otherwise
+only the count is shown.
 """
 
 import argparse
@@ -45,6 +47,7 @@ ROOT = Path(__file__).parent.parent
 LEDGER = ROOT / "ledger" / "signal_opinions.jsonl"
 HORIZONS = (1, 5, 10, 20)
 MIN_SAMPLES = 30
+MIN_SESSIONS = 10
 WARMUP = 60
 
 
@@ -166,35 +169,64 @@ def _wilson_ci(hits, n):
     return _wilson_rate(hits / n, n) if n else None
 
 
-def aggregate(records, min_samples=MIN_SAMPLES):
+def _cluster_ci95(by_date):
+    """CR1 cluster-robust 95% interval for the pooled hit rate.
+
+    Cluster d contributes score u_d = hits_d - p * n_d. Scaling sum(u_d^2)
+    by G/(G-1) / N^2 estimates the variance of a correlated ratio, so the
+    interval widens when signal dates disagree with one another instead of
+    treating every opinion on a date as an independent Bernoulli draw.
+    """
+    clusters = [(hits, n) for hits, n in by_date.values() if n > 0]
+    g = len(clusters)
+    total = sum(n for _, n in clusters)
+    if g < 2 or total <= 0:
+        return None
+    p = sum(hits for hits, _ in clusters) / total
+    z = 1.959963984540054
+    meat = sum((hits - p * n) ** 2 for hits, n in clusters) * g / (g - 1)
+    se = (meat / (total * total)) ** 0.5
+    return [round(max(0.0, p - z * se), 4), round(min(1.0, p + z * se), 4)]
+
+
+def aggregate(records, min_samples=MIN_SAMPLES, min_sessions=MIN_SESSIONS):
     """records: iterable of (indicator, horizon, direction, forward_return[, date[, code]]).
 
-    When a signal date is present the interval is cluster-aware: calls
-    emitted on the same date are highly correlated, so one date is one
-    independent observation and the effective sample size is the number
-    of dates, not the opinion count. Without dates it falls back to the
-    per-opinion Wilson interval.
+    When signal dates are present, both the publication gate and the interval
+    respect same-day correlation: a bucket publishes only with >= min_samples
+    opinions AND >= min_sessions distinct dates (min_sessions=None disables the
+    date gate), and its interval is the CR1 cluster-robust interval from
+    _cluster_ci95. Without dates it falls back to the per-opinion Wilson interval
+    and the opinion-count gate alone.
     """
     buckets = {}
     for rec in records:
         key, h, direction, ret = rec[:4]
         date = rec[4] if len(rec) > 4 else None
         b = buckets.setdefault((key, h), {"n": 0, "hit": 0, "up": 0, "down": 0,
-                                         "dates": set()})
+                                         "dates": set(), "by_date": {}})
         b["n"] += 1
         if ret > 0:
             b["up"] += 1
         elif ret < 0:
             b["down"] += 1
-        if ret != 0 and (ret > 0) == (direction > 0):
+        hit = ret != 0 and (ret > 0) == (direction > 0)
+        if hit:
             b["hit"] += 1
         if date is not None:
             b["dates"].add(date)
+            day = b["by_date"].setdefault(date, [0, 0])
+            day[1] += 1
+            if hit:
+                day[0] += 1
     out = {}
     for (key, h), b in buckets.items():
         entry = out.setdefault(key, {"name": INDICATORS.get(key, {}).get("name", key),
                                      "importance": INDICATORS.get(key, {}).get("importance")})
-        enough = b["n"] >= min_samples
+        sessions = len(b["dates"])
+        enough = b["n"] >= min_samples and (
+            not sessions or min_sessions is None or sessions >= min_sessions
+        )
         hit_raw = b["hit"] / b["n"]
         up_raw = b["up"] / b["n"]
         down_raw = b["down"] / b["n"]
@@ -203,13 +235,17 @@ def aggregate(records, min_samples=MIN_SAMPLES):
         baseline_up = round(up_raw, 4) if enough else None
         baseline_down = round(down_raw, 4) if enough else None
         best_baseline = round(best_raw, 4) if enough else None
-        sessions = len(b["dates"])
+        if not enough:
+            ci = None
+        elif b["by_date"]:
+            ci = _cluster_ci95(b["by_date"])
+        else:
+            ci = _wilson_ci(b["hit"], b["n"])
         entry[f"h{h}"] = {
             "n": b["n"],
             "sessions": sessions or None,
             "hit_rate": hit_rate,
-            "hit_rate_ci95": (_wilson_rate(hit_raw, sessions or b["n"])
-                                if enough else None),
+            "hit_rate_ci95": ci,
             "baseline_up": baseline_up,
             "baseline_down": baseline_down,
             "best_baseline": best_baseline,
@@ -348,7 +384,8 @@ def _regime_by_date():
     return out
 
 
-def by_market_regime(records, regimes, indicator="_trend", horizon=1, min_samples=MIN_SAMPLES):
+def by_market_regime(records, regimes, indicator="_trend", horizon=1,
+                     min_samples=MIN_SAMPLES, min_sessions=MIN_SESSIONS):
     """Headline accuracy split by market and by that day's basket regime.
 
     The published direction is one call per stock per day, so the useful
@@ -362,7 +399,7 @@ def by_market_regime(records, regimes, indicator="_trend", horizon=1, min_sample
         for label in ("all", regimes.get((date, market), "unknown")):
             tagged.append((f"{market}|{label}", h, direction, ret, date))
     out = {}
-    for key, entry in aggregate(tagged, min_samples).items():
+    for key, entry in aggregate(tagged, min_samples, min_sessions=min_sessions).items():
         market, label = key.split("|")
         out.setdefault(market, {})[label] = entry[f"h{horizon}"]
     return out
@@ -404,7 +441,8 @@ def cmd_stats(args):
         sources[s] = sources.get(s, 0) + 1
     Path(args.out).write_text(json.dumps({
         "generated": datetime.now(cst).strftime("%Y-%m-%d %H:%M"),
-        "min_samples": MIN_SAMPLES, "horizons": list(HORIZONS),
+        "min_samples": MIN_SAMPLES, "min_sessions": MIN_SESSIONS,
+        "horizons": list(HORIZONS),
         "scope": source or "all",
         "opinions": len(opinions), "sources": sources, "indicators": stats,
         "live_indicators": live_stats, "by_market_regime": split,

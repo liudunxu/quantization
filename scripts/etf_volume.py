@@ -72,31 +72,46 @@ def main():
     ap.add_argument("--days", type=int, default=1200)
     args = ap.parse_args()
 
-    rows = []
+    rows, skipped = [], []
     for code, name in ETFS.items():
         try:
             df = fetch_stock_data(code, days=args.days, min_rows=300)
             if df is None or len(df) < 300:
+                n_rows = 0 if df is None else len(df)
+                skipped.append({"code": code, "name": name,
+                                "reason": f"历史 K 线 {n_rows} 根，不足 300 根"})
                 print(f"  skip {code}: insufficient rows", file=sys.stderr)
                 continue
             data_date = pd.to_datetime(df["date"]).max().strftime("%Y-%m-%d")
             expected = os.environ.get("SUPABASE_AS_OF_A_SHARE") or reference_date(code)
             if data_date != expected:
+                skipped.append({"code": code, "name": name,
+                                "reason": f"行情停在 {data_date}（应为 {expected}）"})
                 print(f"  skip {code}: stale bar {data_date} != {expected}", file=sys.stderr)
                 continue
             d = df.set_index(pd.to_datetime(df["date"]))
             d = d[~d.index.duplicated(keep="last")].sort_index()
-            st = spike_stats(d["close"].astype(float), d["volume"].astype(float))
+            volume = d["volume"].astype(float)
+            st = spike_stats(d["close"].astype(float), volume)
             if st:
                 rows.append({"code": code, "name": name, "data_date": data_date, **st})
+            else:
+                n_sp = int(((volume / volume.rolling(20).mean()) > THRESHOLD).sum())
+                reason = (f"量比 >{THRESHOLD:.0f} 仅 {n_sp} 次，不足 30 次" if n_sp < 30
+                          else "有效收益序列不足")
+                skipped.append({"code": code, "name": name, "reason": reason})
+                print(f"  skip {code}: insufficient spike samples ({n_sp})", file=sys.stderr)
         except Exception as e:
+            skipped.append({"code": code, "name": name,
+                            "reason": f"数据获取失败（{type(e).__name__}）"})
             print(f"  skip {code}: {str(e)[:60]}", file=sys.stderr)
     if not rows:
         print("etf volume: no usable data", file=sys.stderr)
         return
     cst = timezone(timedelta(hours=8))
     payload = {"generated": datetime.now(cst).strftime("%Y-%m-%d %H:%M"),
-               "threshold": THRESHOLD, "cost": COST, "caveat": CAVEAT, "rows": rows}
+               "threshold": THRESHOLD, "cost": COST, "caveat": CAVEAT, "rows": rows,
+               "skipped": skipped}
     Path(args.out).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     trig = [r["name"] for r in rows if r["triggered_today"]]
     print(f"etf volume written: {len(rows)} ETFs, triggered today: {trig or '无'}")

@@ -179,7 +179,7 @@ class TestReportApi(unittest.TestCase):
             api = json.loads((out / "api.json").read_text(encoding="utf-8"))
         self.assertIn("AI 决策研究（影子）", page)
         self.assertIn("影子 1 条", page)
-        self.assertIn("已评分 30/30", page)
+        self.assertIn("累计已评分 30 条", page)
         self.assertIn("命中率 60.0%", page)
         self.assertIn("95%CI 45%–75%", page)
         self.assertIn("cninfo", page)
@@ -199,9 +199,41 @@ class TestReportApi(unittest.TestCase):
         card = build_report.decision_research_card(
             decisions, {"min_samples": 30, "indicators": {}}, None, [],
         )
-        self.assertIn("已评分 0/30", card)
+        self.assertIn("累计已评分 0 条", card)
+        self.assertNotIn("0/30", card)
         self.assertIn("样本不足或尚未到期", card)
         self.assertIn("不是已验证胜率", card)
+
+    def test_shadow_card_lists_actual_per_item_models(self):
+        decisions = {
+            "model": "minimax:DeepSeek-Flash", "session": "2026-12-23", "items": [
+                {"code": "A", "direction": "UP", "probability_up": 0.53,
+                 "model": "minimax:DeepSeek-Flash"},
+                {"code": "B", "direction": "DOWN", "probability_up": 0.42,
+                 "model": "deepseek:deepseek-flash"},
+            ],
+        }
+        card = build_report.decision_research_card(decisions, None, None, [])
+        self.assertIn("minimax:DeepSeek-Flash（1 条）、deepseek:deepseek-flash（1 条）", card)
+
+    def test_legend_documents_baseline_override_and_session_gate(self):
+        page = build_report.build(
+            [{"stock_code": "X", "direction": "UP", "trend_gap": 0.05}],
+            "2026-12-24 08:00", "2026-12-24",
+            signal_stats={"min_samples": 30, "min_sessions": 10,
+                          "live_indicators": {"ma": {"h1": {
+                              "n": 90, "hit_rate": None, "sessions": 3,
+                          }}}},
+        )
+        self.assertIn("无论命中率多少一律为低", page)
+        self.assertIn("样本 ≥30 条且 ≥10 个信号日", page)
+        short = build_report.hit_rate_str(
+            {"min_samples": 30, "min_sessions": 10, "live_indicators": {
+                "ma": {"h1": {"n": 90, "hit_rate": None, "sessions": 3}},
+            }}, "ma",
+        )
+        self.assertIn("仅 3 个信号日，不足 10 个", short)
+        self.assertIn("暂不给命中率", short)
 
     def test_sort_targets_signals_table_not_the_first_card_table(self):
         rows = [{"stock_code": "X", "direction": "UP", "trend_gap": 0.1}]

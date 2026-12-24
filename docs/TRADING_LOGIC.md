@@ -1,7 +1,7 @@
 # 交易逻辑说明（当前最新）
 
 > 本文档描述**实际生效逻辑**：两条产品链路（交互应用 + 每日信号页）及其训练/特征上下游，
-> 含关键参数与实测结论。代码为准；本文与 `configs/config.yaml` 同步。最后更新：2026-12-22。
+> 含关键参数与实测结论。代码为准；本文与 `configs/config.yaml` 同步。最后更新：2026-12-24。
 >
 > 范围：回测引擎、规则策略、组合账本与研究脚本已从仓库移除（历史结论见 §8，
 > 需要复现时从 git 历史取回）。
@@ -173,21 +173,25 @@ flowchart LR
   实际使用的规则 `strategy_rule`、计算时间 `computed_at` 与预测窗口终点 `target_date`。
 - 技术因素附带 `bullish_details` / `bearish_details`：指标名、重要程度（高/中/低）、一句话
   「为什么看这个指标」，每日页与 `api.json` 同源展示。
-  **重要程度优先由实时记录决定**：台账样本 ≥30 时按 1 日命中率分档（≥55% 高 / 50–55% 中 / <50% 低）；
-  若 `edge_vs_best_baseline < 0`，无论命中率多高都强制低重要度。样本不足则回退启发式并标注。
+  **重要程度优先由实时记录决定**：台账公布命中率（≥30 条且 ≥10 个信号日）后按 1 日命中率分档
+  （≥55% 高 / 50–55% 中 / <50% 低）；若 `edge_vs_best_baseline < 0`，无论命中率多高都强制低重要度
+  （页面图例已写明这条覆盖规则）。样本不足则回退启发式并标注「启发式」。
   主信号跑输最好恒定基线时，页面额外显示红色研究警告。
-  定义在 `src/predictors/indicator_guide.py`。
+  定义在 `src/predictors/indicator_guide.py`，分档覆盖逻辑在 `scripts/build_report.py:importance_tier`。
 - **信号台账**（`scripts/signal_ledger.py`，借鉴 daily_stock_analysis 的 Skill Opinion Outcome）：
   每日把实际发出的观点 `(日期, 代码, 指标, 方向)` 写进 Supabase `opinions` 表（不可变、
   按 `(日期, 代码, 指标)` 去重）；没有 Supabase 凭据时回退到本地 JSONL（不再提交进仓库）。
   评分要求信号日存在**精确日期**的 bar，不再向前填充到上一根。命中率是派生量，每次从台账 + 价格重算：
-  方向一致且收益非零才算 hit，零收益算 miss；按 指标 × 期限（1/5/10 日）分桶，
-  **样本 ≥30 才公布命中率**，否则只给计数。每个桶同时给出同窗口 `baseline_up/baseline_down`、
-  `best_baseline` 与 `edge_vs_best_baseline`，避免把市场漂移误认为选股能力。命中率附 95% Wilson 区间
-  （`hit_rate_ci95`），小样本的不确定性直接展示，不再只看单点百分比。
-  **区间按信号日聚类**（2026-12-16）：同日观点高度相关，有效样本量取信号日数（新增 `sessions` 字段）
-  而非观点条数，避免把同一天的 60 多条相关样本当成独立观测；页面同步标出“按 N 个信号日”。
-  命中率本身仍按条数统计，公布门槛仍是 ≥30 条；无日期的旧记录回退到按条数的区间。`live_indicators` 只汇总实时观点；页面命中率与
+  方向一致且收益非零才算 hit，零收益算 miss；按 指标 × 期限（1/5/10/20 日）分桶，
+  **有日期分桶须同时满足 `n >= 30`（`MIN_SAMPLES`）且 `sessions >= 10`（`MIN_SESSIONS`）才公布命中率**
+  （2026-12-24 起卡信号日数，与复盘执行门槛的 10 日一致；无日期旧记录仍只卡 `n >= 30`），否则只给计数。
+  每个桶同时给出同窗口 `baseline_up/baseline_down`、`best_baseline` 与 `edge_vs_best_baseline`，
+  避免把市场漂移误认为选股能力。
+  **区间按信号日做 CR1 聚类稳健估计**（2026-12-24 替代旧「Wilson(n=sessions)」近似）：
+  命中率仍按条数池化（`p = H/N`），对每个信号日 `d` 计算簇得分 `u_d = hits_d - p * n_d`，
+  方差取 `G/(G-1) * sum(u_d^2) / N^2`（G 为信号日数）后按正态分位数取 `[p ± z·SE]` 截断到 [0,1]。
+  同日观点不再被当作独立伯努利试验，也不会因把池化 p 塞进 n=12 的 Wilson 公式而产生千篇一律的超宽区间。
+  输出 JSON 同时带 `min_samples` 与 `min_sessions` 字段。`live_indicators` 只汇总实时观点；页面命中率与
   重要程度只采用这一口径。每日工作流使用 `stats --live-only`，在 Supabase 服务端过滤 `source=live`，
   不下载或评分 replay，输出 `scope="live"`，此时 `indicators` 与 `live_indicators` 相同。
   手动运行不带该参数的 `stats` 仍保留实时+回放完整统计（`scope="all"`）。
@@ -206,12 +210,15 @@ flowchart LR
   OpenRouter 免费模型；MiniMax 的 M Plan 额度用尽（429）时自动落到 DeepSeek 官方 API。DeepSeek/MiniMax 没有 `/decisions` 接口，影子与公告改用 JSON
   模式输出并在代码里校验概率区间与选项（DeepSeek 需关闭 thinking，否则推理耗尽 token 预算），
   AI 点评走同一链路。每日页以默认折叠的「AI 决策研究」卡展示本次影子方向、
-  1 日评分样本/命中率/基线超额及公告重要性，`api.json` 同步提供 `decisions`、`decision_stats`、
+  1 日累计已评分样本数/信号日数/命中率/基线超额及公告重要性（摘要标「累计已评分 N 条」，
+  未过 30 条+10 信号日门槛时不公布命中率；批内跨模型降级时列出各实际模型及条数），
+  `api.json` 同步提供 `decisions`、`decision_stats`、
   `news_decisions`；缺少可选文件时不显示卡片。首屏另有 20 日相对强弱排名（评分 = 价格 vs MA50，
   前 15 名含因子分项）：横截面研究（`scripts/ic_research.py`，40 只、250 日、收盘到收盘、未含成本）
   显示该评分 1 日 RankIC≈0.005、20 日≈0.08，故 1 日方向标注为研究口径，台账评估周期扩为 1/5/10/20 日。
 - **昨日复盘 + 可执行模拟**（`scripts/review.py`，同一趟开盘前运行）：台账里额外记录页面主信号
-  （`indicator="_trend"`），复盘取**最近一个已有结果的日期**；收盘到收盘命中率单独保留为研究口径，
+  （`indicator="_trend"`），复盘取**最近一个已有结果的日期**（页面标题写「信号收盘日 X（次日收盘结算）」，
+  即早盘发布、次日收盘才结算完的那批）；收盘到收盘命中率单独保留为研究口径，
   并披露 `emitted/scored/missing` 和按市场、UP/DOWN 分组结果。
   另给出最近 10 个可评分信号日的滚动合计（`rolling` / `rolling_summary`），避免把单日 40 来条相关样本
   当成结论；**已退出 watchlist 且因此无法评分**的观点单列为 `unscorable`（其行情不再刷新，
@@ -257,7 +264,8 @@ flowchart LR
 - **放量覆盖**（仅 A 股）：任一主要权益 ETF（510300/510500/159915）当日量比 >2、其 bar 日期
   与篮子 `data_date` 一致、且等于本次固定 A 股水位（交互模式则为最近已完成交易日）时，
   `suggested_exposure` 才直接提到 100%，`spike_today`/`spike_etfs` 记录触发源；共享同一个过期日期
-  也不能触发。独立 ETF 卡同样跳过过期 bar，并逐行展示 `data_date`。
+  也不能触发。独立 ETF 卡同样跳过过期 bar，并逐行展示 `data_date`；未列入的 ETF（K 线不足 300 根、bar 过期、
+  量比 >2 样本 <30 次或取数异常）写入 `etf_volume.skipped` 并在卡片下方列明原因。
   历史联合回测显示该覆盖**同时优于买入持有与纯趋势规则**（见 §8）；每日 `--execution-stats`
   会按次日开盘调仓与换仓成本重算含该覆盖的规则，结果见 `execution_research`，仍非收益承诺。
 - **开盘执行研究**（`--execution-stats`，每日工作流开启）：收盘 t 的仓位在开盘 t+1 生效，
