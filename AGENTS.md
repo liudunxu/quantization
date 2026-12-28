@@ -44,7 +44,7 @@ supabase/            # Supabase 建表与索引 SQL
 | `scripts/prediction_strategies.py` | 个股/市场预测策略配置 |
 | `src/models/trainer.py` | `create_labels` + CatBoost 集成 |
 | `src/features/combinator.py` | 特征合并（时区/后缀/防泄漏） |
-| `src/utils/trading_calendar.py` | 真实交易日历（`target_date`） |
+| `src/utils/trading_calendar.py` | 分市场真实交易日历与最近已收盘日（`target_date` / `reference_date`，基于 `exchange-calendars`） |
 | `src/data_providers/supabase_store.py` | 远端 bar/台账/快照存储（分页读取、分批写入、重试、load_snapshot 回退读） |
 | `src/data_providers/api_cache.py` | Supabase `api_cache` 读穿缓存（TTL、故障降级、fetch 失败回退过期缓存） |
 | `src/data_providers/cninfo_provider.py` | 免 Key 巨潮 A/H 公司公告（事件审计与点评） |
@@ -83,7 +83,8 @@ python scripts/scan.py --top 5                       # 扫描冒烟
 HTTPS 无 `workflow` scope 会被拒）。
 
 ## Dependencies
-`pyproject.toml` 是唯一来源（`requirements.txt` 与之镜像）。
+`pyproject.toml` 是唯一来源（`requirements.txt` 与之镜像）。CI 使用 `uv sync`，
+改动依赖后须运行 `uv lock` 同步 `uv.lock`（并一起提交）。
 
 ```bash
 uv sync --extra dev --extra serve

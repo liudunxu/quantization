@@ -5,8 +5,9 @@ Historical close-to-close measurements found stronger next-session returns after
 large volume. Those figures are not next-open executable performance: entry
 fills, A-share T+1, and actual exposure-change costs require separate scoring.
 
-Shown as an informational card. market_regime.py has a separate overlay that
-requires its ETF and watchlist-basket bar dates to match.
+Shown as an informational card. market_regime.py also records `spike_today` /
+`spike_etfs` on fresh matching bars, but since 2026-12-28 volume spikes are
+information-only and never override `suggested_exposure` (see docs §8 recheck).
 Tolerates partial data-source failure (baostock/akshare rate limits).
 
 Usage:

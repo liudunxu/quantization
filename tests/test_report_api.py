@@ -66,6 +66,27 @@ class TestReportApi(unittest.TestCase):
         html = build_report.regime_card(regime)
         self.assertIn("开盘执行回溯（非承诺）", html)
         self.assertIn("换仓 5 次", html)
+
+    def test_regime_card_spike_is_info_only_and_shows_overlay_comparison(self):
+        regime = {"markets": {"A股": {
+            "regime": "bear", "suggested_exposure": 0.25, "trend_exposure": 0.25,
+            "spike_today": True,
+            "execution_research": {
+                "strategy": {"total_return": 0.1, "sharpe": 1.2,
+                             "max_drawdown": -0.06, "rebalances": 20},
+                "buy_hold": {"total_return": 0.2},
+            },
+            "spike_overlay_research": {
+                "strategy": {"total_return": 0.08, "sharpe": 0.7,
+                             "max_drawdown": -0.18, "rebalances": 90},
+            },
+        }}}
+        html = build_report.regime_card(regime)
+        self.assertNotIn("覆盖为满仓", html)
+        self.assertIn("ETF 放量（仅提示，不改仓位）", html)
+        self.assertIn("放量满仓覆盖对照（未采用）", html)
+        self.assertIn("Sharpe 0.70", html)
+        self.assertIn("建议仓位 25%", html)
     def test_etf_research_basket_is_labeled_separately(self):
         payload = {"research_baskets": {"A股宽基ETF": {
             "regime": "bear", "suggested_exposure": 0.0,

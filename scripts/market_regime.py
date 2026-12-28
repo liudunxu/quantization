@@ -8,6 +8,9 @@ Primary signal: basket close vs MA50 (validated). MA100/200 shown as context.
 Suggested exposure: ramp on the MA50 gap, in 25% steps (+3% -> 100%, 0 -> 50%,
 -3% -> 0%) — beat the 0/100 rule on Sharpe, drawdown and turnover — then scaled
 down when the basket's 20-day realized volatility exceeds 15% (no leverage).
+ETF volume spikes are reported as informational context only: the former
+"spike day -> force 100% exposure" override cut 6y next-open Sharpe from 1.36 to
+0.64 on the 3 broad ETFs (see docs §8, 2026-12-28 recheck) and was retired.
 
 Historical evidence is close-to-close research on the watchlist basket, not
 next-open executable performance. The default universe is the full watchlist;
@@ -216,11 +219,12 @@ ETF_VOLUME = ("510300.SH", "510500.SH", "159915.SZ")
 
 
 def etf_volume_spike(days=120, threshold=2.0, session=None):
-    """Major equity ETFs trading >2x their 20-day average volume (A-share tilt).
+    """Major equity ETFs trading >2x their 20-day average volume (informational).
 
-    Measured: on such days the next session rises ~61% of the time and holding
-    the basket on spike days only beats both buy&hold and the trend rule
-    (docs §8). Returns the triggering codes; empty list on any fetch failure.
+    Close-to-close next-day drift looked positive on short windows, but under
+    next-open execution forcing full exposure on spike days degraded Sharpe and
+    drawdown (docs §8). Returned codes are shown as context and never change
+    `suggested_exposure`. Returns [] on stale bars or fetch failure.
     """
     hit = []
     for code in ETF_VOLUME:
@@ -242,7 +246,7 @@ def etf_volume_spike(days=120, threshold=2.0, session=None):
 
 
 def etf_spike_dates(days=400, threshold=2.0):
-    """Historical spike dates for the exact overlay used by basket_regime."""
+    """Historical spike dates, used only for the retired-overlay comparison."""
     dates = set()
     for code in ETF_VOLUME:
         try:
@@ -273,14 +277,15 @@ def etf_research_basket(days=400):
     if not reg:
         return None
     reg["expected"] = len(ETF_VOLUME)
-    research = basket_execution_stats(dfs, spike_dates=etf_spike_dates(days=days))
+    research = basket_execution_stats(dfs, spike_dates=())
     if research:
         reg["execution_research"] = research
+    overlay = basket_execution_stats(dfs, spike_dates=etf_spike_dates(days=days))
+    if overlay:
+        reg["spike_overlay_research"] = overlay
     hit = etf_volume_spike(session=reg["data_date"])
     reg["spike_etfs"] = hit
     reg["spike_today"] = bool(hit)
-    if hit:
-        reg["suggested_exposure"] = 1.0
     return reg
 
 
@@ -315,16 +320,19 @@ def compute_market_regime(codes=None, days=400, max_stocks=None, execution_stats
         if reg:
             reg["expected"] = requested[g]
             if execution_stats:
-                spikes = etf_spike_dates(days=days) if g == "A股" else set()
-                research = basket_execution_stats(dfs, spike_dates=spikes)
+                research = basket_execution_stats(dfs, spike_dates=())
                 if research:
                     reg["execution_research"] = research
+                if g == "A股":
+                    overlay = basket_execution_stats(
+                        dfs, spike_dates=etf_spike_dates(days=days)
+                    )
+                    if overlay:
+                        reg["spike_overlay_research"] = overlay
             if g == "A股":
                 hit = etf_volume_spike(session=reg["data_date"])
                 reg["spike_etfs"] = hit
                 reg["spike_today"] = bool(hit)
-                if hit:  # volume spike overrides the trend call to full exposure
-                    reg["suggested_exposure"] = 1.0
             elif g == "港股":
                 try:
                     from src.data_providers.hkma_provider import fetch_liquidity
@@ -359,7 +367,7 @@ def main():
         spike = reg.get("spike_today")
         print(f"{g}: {reg['regime']} (MA50 {reg.get('ma50')}, "
               f"gap {reg.get('gap50', 0):+.1%}) -> 建议仓位 {reg['suggested_exposure']:.0%} "
-              + ("[ETF放量日，覆盖为满仓] " if spike else "")
+              + ("[ETF放量触发，仅提示不改仓位] " if spike else "")
               + f"[波动率 {reg.get('vol20') or 0:.0%}"
               + (f", 趋势仓位 {reg['trend_exposure']:.0%} 已按波动率下调" if scaled else "")
               + f", {reg['trend_strength']}/3 均线上方, "
@@ -374,6 +382,11 @@ def main():
             s = research["strategy"]
             print(f"  开盘执行回溯: {s['total_return']:+.1%}, Sharpe {s['sharpe']:.2f}, "
                   f"回撤 {s['max_drawdown']:.1%}, 超额 {research['excess_total_return']:+.1%}")
+        overlay = reg.get("spike_overlay_research")
+        if overlay:
+            o = overlay["strategy"]
+            print(f"  放量满仓覆盖对照（未采用）: {o['total_return']:+.1%}, "
+                  f"Sharpe {o['sharpe']:.2f}, 回撤 {o['max_drawdown']:.1%}")
 
     if args.out:
         Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=2))

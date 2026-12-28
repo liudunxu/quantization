@@ -166,6 +166,7 @@ def upsert_bars(code, df, source="unknown"):
 
     Rows whose OHLCV cannot be represented in JSON (NaN/inf, or a value
     that is not a number at all) are dropped before the write and logged.
+    HK zero-volume placeholder bars (Yahoo half-day artifacts) are also dropped.
     One such bar would otherwise make PostgREST reject the entire chunk,
     and the caller used to swallow that failure and fall back to an
     unpersisted network fetch — leaving the store one session behind.
@@ -181,6 +182,10 @@ def upsert_bars(code, df, source="unknown"):
             dropped.append(f"<{type(e).__name__}>")
             continue
         if not all(math.isfinite(v) for v in values.values()):
+            dropped.append(date)
+            continue
+        from .base import is_hk_equity
+        if is_hk_equity(code) and values["volume"] <= 0:
             dropped.append(date)
             continue
         recs.append({"code": code, "date": date, **values, "source": source})

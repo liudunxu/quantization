@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Repair missing trading days in the Supabase bar store.
+"""Repair missing trading days and bad placeholder bars in the Supabase store.
 
-Some provider failures leave holes in a stock's daily series. For each code,
-compare stored dates against the real trading calendar and try the provider
-chain again for the missing days only. Days with no data anywhere (suspensions)
-are logged, never fabricated.
+Some provider failures leave holes in a stock's daily series, and Yahoo's HK
+half-day bars can be stored as zero-volume flat placeholders. For each code,
+compare stored dates against that market's own trading calendar and try the
+provider chain again for missing days only. Days with no data anywhere
+(suspensions) are logged, never fabricated.
 
 Usage:
     python scripts/repair_bars.py [--days 400] [--max-stocks 60]
 """
 
 import argparse
+import os
 import sys
 import warnings
 from pathlib import Path
@@ -20,9 +22,16 @@ warnings.filterwarnings("ignore")
 
 import pandas as pd  # noqa: E402
 
-from scripts.calendar_signal import trading_calendar  # noqa: E402
 from src.data_providers import fetch_stock_data  # noqa: E402
-from src.data_providers.supabase_store import get_bars, upsert_rows  # noqa: E402
+from src.data_providers.supabase_store import (  # noqa: E402
+    delete_rows,
+    get_bars,
+    upsert_rows,
+)
+from src.utils.trading_calendar import (  # noqa: E402
+    market_from_code,
+    trading_dates,
+)
 
 
 def missing_dates(code, cal):
@@ -35,6 +44,21 @@ def missing_dates(code, cal):
     return sorted(want - have)
 
 
+def clean_hk_zero_volume_rows(codes):
+    """Delete stored Yahoo HK zero-volume placeholder bars from Supabase."""
+    hk_codes = [c for c in codes if market_from_code(c) == "hk"]
+    if not hk_codes or not (os.environ.get("SUPABASE_URL")
+                            and os.environ.get("SUPABASE_KEY")):
+        return 0
+    try:
+        deleted = delete_rows("bars", f"?code=in.({','.join(hk_codes)})&volume=eq.0")
+        return len(deleted or [])
+    except Exception as e:
+        print(f"  zero-volume cleanup failed: {type(e).__name__}: {str(e)[:60]}",
+              file=sys.stderr)
+        return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=400)
@@ -42,11 +66,20 @@ def main():
     args = ap.parse_args()
 
     from scripts.scan import load_watchlist
-    cal = trading_calendar()
-    cal = cal[cal >= pd.Timestamp.today() - pd.Timedelta(days=args.days * 2)]
+    watchlist = load_watchlist()
+    cleaned = clean_hk_zero_volume_rows(watchlist)
+    if cleaned:
+        print(f"cleaned {cleaned} HK zero-volume placeholder bars from store")
+
+    today = pd.Timestamp.today().normalize()
+    lo = today - pd.Timedelta(days=args.days * 2)
+    hi = today + pd.Timedelta(days=30)
+    calendars = {m: trading_dates(m, start=lo, end=hi)
+                 for m in ("a_share", "hk", "us")}
     total_filled = 0
-    for c in load_watchlist()[:args.max_stocks]:
+    for c in watchlist[:args.max_stocks]:
         try:
+            cal = calendars[market_from_code(c)]
             missing = missing_dates(c, cal)
             if not missing:
                 continue

@@ -316,7 +316,7 @@ def regime_card(payload):
         trend_exp = m.get("trend_exposure", exp)
         scaled = f"（趋势 {trend_exp:.0%} × 波动率下调）" if trend_exp > exp else ""
         position_label = "研究仓位" if is_research else "建议仓位"
-        spike = " · <b>ETF 放量日，覆盖为满仓</b>" if m.get("spike_today") else ""
+        spike = " · ETF 放量（仅提示，不改仓位）" if m.get("spike_today") else ""
         gap = m.get("gap50")
         gap_str = f"MA50 {gap:+.1%}" if isinstance(gap, (int, float)) else "MA50 n/a"
         vol = m.get("vol20")
@@ -335,6 +335,15 @@ def regime_card(payload):
                 f"持有 {b['total_return']:+.1%}；换仓 {s['rebalances']} 次。"
                 "分数仓位、当前成分，未含整手/容量。</div>"
             )
+            overlay = m.get("spike_overlay_research")
+            if overlay:
+                o = overlay["strategy"]
+                research_str += (
+                    f"<div style='font-size:11px;color:var(--muted);margin-top:2px'>"
+                    f"放量满仓覆盖对照（未采用）：收益 {o['total_return']:+.1%} / "
+                    f"Sharpe {o['sharpe']:.2f} / 回撤 {o['max_drawdown']:.1%}，"
+                    f"换仓 {o['rebalances']} 次</div>"
+                )
         liquidity = m.get("liquidity") or {}
         liquidity_parts = []
         if liquidity.get("hibor_1m") is not None:

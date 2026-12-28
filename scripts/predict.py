@@ -47,7 +47,7 @@ from src.utils import (
     get_important_dates_manager,
 )
 from src.utils.stock_info import STOCK_NAMES, ZONE_SUFFIX
-from src.utils.trading_calendar import shift_trading_days
+from src.utils.trading_calendar import market_from_code, shift_trading_days
 
 logging.basicConfig(
     level=logging.INFO,
@@ -449,16 +449,18 @@ def run_prediction(
         last_date = pd.to_datetime(df["date"].max())
         prediction["prediction_date"] = last_date.strftime("%Y-%m-%d")
         prediction["horizon_days"] = forward_days
-        # Target = end of the prediction window (forward_days trading days),
-        # NOT just the next day — the model predicts the cumulative move over
-        # forward_days, so showing +1 day was misleading.
-        target = shift_trading_days(last_date, forward_days)
+        # Target = end of the prediction window in the stock's own exchange
+        # calendar (HK/US holidays and half-days differ from the CN calendar).
+        target = shift_trading_days(last_date, forward_days,
+                                    market=market_from_code(code))
         prediction["target_date"] = target.strftime("%Y-%m-%d")
     else:
         now = pd.Timestamp.now()
         prediction["prediction_date"] = now.strftime("%Y-%m-%d")
         prediction["horizon_days"] = forward_days
-        prediction["target_date"] = shift_trading_days(now, forward_days).strftime("%Y-%m-%d")
+        prediction["target_date"] = shift_trading_days(
+            now, forward_days, market=market_from_code(code)
+        ).strftime("%Y-%m-%d")
 
     prediction["model_accuracy"] = accuracy
     prediction["precision_up"] = eval_metrics["precision_up"]
@@ -468,9 +470,8 @@ def run_prediction(
     prediction["recall_down"] = eval_metrics["recall_down"]
     prediction["f1_down"] = eval_metrics["f1_down"]
 
-    # Validated trend signal: for single-stock DIRECTION, price vs its own
-    # MA50 over a ~20d horizon beats the ML model (dir acc 0.59 vs 0.51).
-    # Shown alongside ML so the user sees the more reliable signal.
+    # Trend context: price vs its own MA50 (used for drawdown/risk-regime context
+    # and as the fixed direction baseline; 1-day hit rate is near coin-flip).
     try:
         close = df["close"]
         ma50 = close.rolling(50).mean()

@@ -6,7 +6,7 @@ import time
 import pandas as pd
 import yfinance as yf
 
-from .base import BaseDataProvider
+from .base import BaseDataProvider, drop_zero_volume_bars
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +34,66 @@ class YFinanceProvider(BaseDataProvider):
         if stock_code.endswith(".SH"):
             return stock_code.replace(".SH", ".SS")
         return stock_code
+
+    def _repair_recent_hk_half_days(self, df: pd.DataFrame, symbol: str) -> pd.DataFrame:
+        """Replace recent zero-volume HK placeholder bars with 30m OHLCV sums.
+
+        Yahoo's 30m series covers ~60 days and includes the 12:00 closing
+        auction bar on half-days (unlike 1h, which omits the tail session).
+        Older placeholder bars cannot be repaired this way and are dropped by
+        the caller.
+        """
+        from .base import is_hk_equity
+
+        if not is_hk_equity(symbol) or df.empty or "volume" not in df.columns:
+            return df
+        cutoff = pd.Timestamp.now().normalize() - pd.Timedelta(days=55)
+        vol = pd.to_numeric(df["volume"], errors="coerce").fillna(0)
+        recent_bad = sorted(df.loc[(vol <= 0) & (df["date"] >= cutoff), "date"].unique())
+        if not recent_bad:
+            return df
+        try:
+            start = pd.Timestamp(min(recent_bad)) - pd.Timedelta(days=3)
+            end = pd.Timestamp(max(recent_bad)) + pd.Timedelta(days=2)
+            intra = yf.download(symbol, start=start.strftime("%Y-%m-%d"),
+                                end=end.strftime("%Y-%m-%d"), interval="30m",
+                                auto_adjust=True, progress=False, timeout=10)
+            if intra is None or intra.empty:
+                return df
+            if isinstance(intra.columns, pd.MultiIndex):
+                intra.columns = [col[0] for col in intra.columns]
+            idx = pd.to_datetime(intra.index)
+            if idx.tz is not None:
+                idx = idx.tz_convert("Asia/Hong_Kong")
+            bars = pd.DataFrame({
+                "date": pd.to_datetime(idx.date),
+                "open": pd.to_numeric(intra["Open"], errors="coerce").values,
+                "high": pd.to_numeric(intra["High"], errors="coerce").values,
+                "low": pd.to_numeric(intra["Low"], errors="coerce").values,
+                "close": pd.to_numeric(intra["Close"], errors="coerce").values,
+                "volume": pd.to_numeric(intra["Volume"], errors="coerce").values,
+            }).groupby("date", as_index=False).agg({
+                "open": "first", "high": "max", "low": "min",
+                "close": "last", "volume": "sum",
+            })
+            # Only replace rows that were placeholders; neighbouring normal
+            # sessions must keep their official daily volume and auction close.
+            bad_dates = set(df.loc[vol <= 0, "date"])
+            bars = bars[(bars["date"].isin(bad_dates))
+                        & (bars["volume"] > 0) & (bars["close"] > 0)]
+            if bars.empty:
+                return df
+            repaired_dates = set(bars["date"])
+            out = pd.concat([df.loc[~df["date"].isin(repaired_dates)], bars],
+                            ignore_index=True)
+            logger.info(
+                f"[{self.name}] repaired {len(bars)} HK half-day bar(s) for "
+                f"{symbol} from 30m intraday data"
+            )
+            return out
+        except Exception as e:
+            logger.warning(f"[{self.name}] half-day repair skipped for {symbol}: {e}")
+            return df
 
     def fetch(
         self,
@@ -109,6 +169,8 @@ class YFinanceProvider(BaseDataProvider):
                 df["date"] = (
                     pd.to_datetime(df["date"]).dt.tz_localize(None).dt.normalize()
                 )
+                df = self._repair_recent_hk_half_days(df, symbol)
+                df = drop_zero_volume_bars(df, stock_code)
                 df = df.sort_values("date").tail(days).reset_index(drop=True)
 
                 if self._validate_data(df):

@@ -23,8 +23,8 @@ class MarketFeatures(BaseFeatureExtractor):
         self._index_cache_lock = threading.Lock()
 
     def _get_index_data(self, index_code: str, days: int) -> pd.DataFrame:
-        # reference_date implements CN/HK completed sessions. Do not reuse it
-        # across a US close, where the same key could otherwise hold stale bars.
+        # Keep the conservative non-cached path for US indices (overnight US
+        # close timing); reference_date itself handles market calendars.
         if index_code != "^HSI" and not index_code.endswith((".SH", ".SZ")):
             return fetch_stock_data(index_code, days=days)
         cache_key = (index_code, days, reference_date(index_code))

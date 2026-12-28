@@ -73,6 +73,39 @@ class TestGapStats(unittest.TestCase):
         self.assertIn("无法用于当日建仓", CAVEAT)
         self.assertIn("不含交易成本", CAVEAT)
 
+    def test_reused_adr_session_not_double_counted_across_hk_holiday_gap(self):
+        # HK trades while US is shut for Thanksgiving: the next HK session must
+        # not reuse an ADR session that an earlier HK session already consumed.
+        hk_idx = pd.bdate_range("2026-01-05", periods=120)
+        close = pd.Series(100.0, index=hk_idx)
+        opens = pd.Series(101.0, index=hk_idx)  # constant +1% gap != 0
+        # 10 US-only closures make some HK sessions share one ADR predecessor.
+        us_holidays = {pd.bdate_range("2026-01-05", periods=120)[i].strftime("%Y-%m-%d")
+                       for i in range(2, 100, 9)}
+        us_days = [d for d in pd.bdate_range("2026-01-01", periods=140)
+                   if d.strftime("%Y-%m-%d") not in us_holidays]
+        adr = pd.Series([0.01 if i % 2 == 0 else -0.01 for i in range(len(us_days))],
+                        index=pd.DatetimeIndex(us_days))
+        with mock.patch("scripts.hk_gap.reference_date", return_value=hk_idx[-1].strftime("%Y-%m-%d")):
+            st = gap_stats(close, opens, adr)
+        self.assertIsNotNone(st)
+        expected_dates = []
+        for t in hk_idx[1:]:  # first bar has NaN gap (no previous HK close)
+            prior = adr.index[adr.index < t]
+            if not len(prior):
+                continue
+            ad = prior[-1]
+            if expected_dates and expected_dates[-1] == ad:
+                continue
+            expected_dates.append(ad)
+        self.assertEqual(st["n"], len(expected_dates))
+        self.assertLess(st["n"], len(hk_idx) - 1)
+
+    def test_dead_smicy_replaced_by_hkex_adr(self):
+        from scripts.hk_gap import ADR
+        self.assertNotIn("SMICY", ADR.values())
+        self.assertEqual(ADR.get("0388.HK"), "HKXCY")
+
 
 class TestUsReturnsCache(unittest.TestCase):
     def test_download_serialized_without_nan_and_rebuilt(self):

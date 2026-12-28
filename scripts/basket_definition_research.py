@@ -4,7 +4,7 @@
 The published basket is the mean of each constituent's price normalized at its own
 first valid close: equal share counts at inception, so weights drift toward prior
 winners and late entrants start underweight. This script re-runs the same rule
-(MA50 ramp + volatility target + A-share ETF-spike overlay, next-open fills,
+(MA50 ramp + volatility target, no ETF-spike overlay, next-open fills,
 turnover cost) on alternative definitions to see which conclusions survive:
 
   weighting:  drift (published) / equal weight rebalanced daily / every 20 / 60 sessions
@@ -29,7 +29,6 @@ import pandas as pd  # noqa: E402
 
 from scripts.market_regime import (  # noqa: E402
     _basket_prices,
-    etf_spike_dates,
     execution_stats_from_series,
     exposure_from_gap,
     suggested_exposure,
@@ -141,13 +140,12 @@ def main():
     a_all = {c: d for c, d in bars.items() if c.endswith((".SH", ".SZ"))}
     hk = {c: d for c, d in bars.items() if c.endswith(".HK")}
     etf = _fetch(ETF_BASKET, args.days)
-    spikes = etf_spike_dates(days=args.days)
 
     cases = [
-        ("A股 全部成分", a_all, spikes),
-        ("A股 仅权益", equity_only(a_all), spikes),
+        ("A股 全部成分", a_all, ()),
+        ("A股 仅权益", equity_only(a_all), ()),
         ("港股 全部成分", hk, ()),
-        ("A股宽基ETF（研究篮子）", etf, spikes),
+        ("A股宽基ETF（研究篮子）", etf, ()),
     ]
     summary = {}
     for name, dfs, case_spikes in cases:

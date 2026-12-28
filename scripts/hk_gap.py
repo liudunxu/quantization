@@ -32,7 +32,7 @@ from src.utils.stock_info import STOCK_NAMES  # noqa: E402
 # HK stocks with a liquid US ADR; the ADR's overnight move leads the HK open.
 ADR = {"0700.HK": "TCEHY", "9988.HK": "BABA", "3690.HK": "MPNGY", "1810.HK": "XIACY",
        "9868.HK": "XPEV", "2015.HK": "LI", "9987.HK": "YUMC", "3896.HK": "KC",
-       "9961.HK": "TCOM", "2020.HK": "ANPDY", "0522.HK": "ASMVY", "0981.HK": "SMICY"}
+       "9961.HK": "TCOM", "2020.HK": "ANPDY", "0522.HK": "ASMVY", "0388.HK": "HKXCY"}
 
 CAVEAT = ("信号在美股收盘后（北京约 05:00）才产生，跳空在 09:30 开盘即发生："
           "无法用于当日建仓，仅供持仓与开盘预期参考。命中率不含交易成本。")
@@ -63,12 +63,26 @@ def _us_returns(ticker):
 
 
 def gap_stats(hk_close, hk_open, adr_ret):
-    """Historical hit rate, plus the current overnight forecast when fresh."""
+    """Historical hit rate, plus the current overnight forecast when fresh.
+
+    An ADR session only leads the FIRST HK session after its US close. When US
+    markets are shut (e.g. Thanksgiving) while HK trades, the prior ADR return was
+    already reflected in the previous HK open — reusing it scored ~50% (coin flip)
+    in backtests, so those repeated mappings are excluded from historical stats.
+    """
     gap = hk_open / hk_close.shift(1) - 1
-    prev = pd.Series([float(adr_ret.loc[adr_ret.index[adr_ret.index < t][-1]])
-                      if len(adr_ret.index[adr_ret.index < t]) else np.nan
-                      for t in hk_close.index], index=hk_close.index)
-    m = gap.notna() & prev.notna() & (gap != 0) & (prev != 0)
+    adr_dates = adr_ret.index
+
+    def prior_adr_date(t):
+        prior = adr_dates[adr_dates < t]
+        return prior[-1] if len(prior) else pd.NaT
+
+    prev_dates = pd.Series([prior_adr_date(t) for t in hk_close.index],
+                           index=hk_close.index)
+    prev = pd.Series([float(adr_ret.loc[d]) if pd.notna(d) else np.nan
+                      for d in prev_dates], index=hk_close.index)
+    first_after_adr = prev_dates.notna() & (prev_dates != prev_dates.shift(1))
+    m = gap.notna() & prev.notna() & (gap != 0) & (prev != 0) & first_after_adr
     g, p = gap[m], prev[m]
     if len(g) < 60:
         return None

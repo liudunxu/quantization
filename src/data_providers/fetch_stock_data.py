@@ -9,9 +9,10 @@ from typing import List, Optional
 import pandas as pd
 import yfinance as yf
 
+from ..utils.trading_calendar import reference_session
 from .akshare_provider import AKShareProvider
 from .baostock_provider import BaostockProvider
-from .base import BaseDataProvider
+from .base import BaseDataProvider, drop_zero_volume_bars
 from .openbb_provider import OpenBBProvider
 from .tencent_provider import TencentProvider
 from .tushare_provider import TushareProvider
@@ -173,7 +174,9 @@ class StockDataFetcher:
                         "%Y-%m-%d"
                     )
                 from .supabase_store import get_bars
-                stored = _through_session(get_bars(stock_code), as_of)
+                stored = drop_zero_volume_bars(
+                    _through_session(get_bars(stock_code), as_of), stock_code
+                )
                 return stored.tail(days).reset_index(drop=True)
             except Exception as e:
                 logger.error(f"[StockDataFetcher] Supabase-only read failed for {stock_code}: {e}")
@@ -196,7 +199,11 @@ class StockDataFetcher:
     def _fetch_with_store(self, stock_code, days, providers, as_of, min_rows=None):
         from .supabase_store import get_bars, upsert_bars
 
-        stored = _through_session(get_bars(stock_code), as_of)
+        # Stored Yahoo half-day placeholders are filtered before watermark
+        # checks so a bad trailing bar triggers a refetch from real providers.
+        stored = drop_zero_volume_bars(
+            _through_session(get_bars(stock_code), as_of), stock_code
+        )
         required = (min(days, 50) if days >= 50 else 1) if min_rows is None else min_rows
         if stored.empty:
             df = self._fetch_network(stock_code, days, providers, as_of, min_rows)
@@ -323,7 +330,7 @@ class StockDataFetcher:
             finally:
                 executor.shutdown(wait=False)
 
-            df = _through_session(df, as_of)
+            df = drop_zero_volume_bars(_through_session(df, as_of), stock_code)
             if not df.empty:
                 last = pd.to_datetime(df["date"].iloc[-1]).normalize()
                 if best is None or (last, len(df)) > (best[0], best[1]):
@@ -385,20 +392,13 @@ def _market_of(stock_code: str) -> str:
 
 
 def reference_date(stock_code: str, now=None) -> str:
-    """Latest COMPLETED session for the stock's market (Beijing time).
+    """Latest COMPLETED session for the stock's market (exchange local calendar).
 
-    A-shares close 15:00, HK 16:00; before that the reference is the previous
-    business day. Used to reject stale-but-non-empty provider responses.
+    Uses XSHG / XHKG / XNYS session close times (handles HK/US holidays, HK
+    half-day closes and US DST), falling back to business days only offline.
+    Used to reject stale-but-non-empty provider responses.
     """
-    from datetime import datetime, timedelta, timezone
-
-    now = now or datetime.now(timezone(timedelta(hours=8)))
-    market = _market_of(stock_code)
-    close_hour = 15 if market == "a_share" else 16
-    d = pd.Timestamp(now.date())
-    if now.hour < close_hour:
-        d -= pd.tseries.offsets.BDay(1)
-    return d.strftime("%Y-%m-%d")
+    return reference_session(_market_of(stock_code), now=now).strftime("%Y-%m-%d")
 
 
 def fetch_stock_data(

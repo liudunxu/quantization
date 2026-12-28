@@ -90,8 +90,9 @@ class TestComputeUniverse(unittest.TestCase):
              mock.patch.object(mr, "basket_execution_stats", return_value={"marker": 1}) as stats, \
              mock.patch.object(mr, "etf_research_basket", return_value={"marker": 2}):
             result = mr.compute_market_regime(execution_stats=True)
-        stats.assert_called_once()
+        self.assertEqual(stats.call_count, 2)  # published rule + spike-overlay comparison
         self.assertEqual(result["markets"]["A股"]["execution_research"], {"marker": 1})
+        self.assertEqual(result["markets"]["A股"]["spike_overlay_research"], {"marker": 1})
         self.assertEqual(result["research_baskets"]["A股宽基ETF"], {"marker": 2})
 
 
@@ -152,6 +153,40 @@ class TestExecutionReturns(unittest.TestCase):
         self.assertEqual(stats["strategy"]["rebalances"], 2)
         self.assertEqual(len(stats["subperiods"]), 2)
         self.assertEqual(sum(p["sessions"] for p in stats["subperiods"]), stats["sessions"])
+
+    def test_spike_never_overrides_published_suggested_exposure(self):
+        import scripts.market_regime as mr
+        dates = pd.bdate_range("2025-01-01", periods=200)
+        df = pd.DataFrame({"date": dates, "open": np.linspace(100, 120, 200),
+                           "close": np.linspace(100, 120, 200),
+                           "volume": [1000.0] * 200})
+        codes = ["000001.SZ", "000002.SZ", "000003.SZ", "0700.HK"]
+        with mock.patch("scripts.scan.load_watchlist", return_value=codes), \
+             mock.patch.object(mr, "fetch_stock_data", return_value=df), \
+             mock.patch.object(mr, "etf_volume_spike", return_value=["510300.SH"]), \
+             mock.patch.object(mr, "etf_spike_dates", return_value={dates[-5].strftime("%Y-%m-%d")}), \
+             mock.patch.object(mr, "etf_research_basket", wraps=mr.etf_research_basket), \
+             mock.patch.object(mr, "suggested_exposure", return_value=0.0):
+            result = mr.compute_market_regime(execution_stats=True)
+        a_reg = result["markets"]["A股"]
+        self.assertEqual(a_reg["suggested_exposure"], 0.0)
+        self.assertTrue(a_reg["spike_today"])
+        self.assertEqual(a_reg["execution_research"]["rule"], "trend_ramp_vol_target")
+        self.assertTrue(a_reg["spike_overlay_research"]["rule"].endswith("+etf_spike"))
+
+    def test_etf_research_basket_spike_is_info_only(self):
+        import scripts.market_regime as mr
+        dates = pd.bdate_range("2025-01-01", periods=200)
+        df = pd.DataFrame({"date": dates, "open": np.linspace(100, 120, 200),
+                           "close": np.linspace(100, 120, 200),
+                           "volume": [1000.0] * 200})
+        with mock.patch.object(mr, "fetch_stock_data", return_value=df), \
+             mock.patch.object(mr, "etf_volume_spike", return_value=["510300.SH"]), \
+             mock.patch.object(mr, "etf_spike_dates", return_value=set()), \
+             mock.patch.object(mr, "suggested_exposure", return_value=0.25):
+            reg = mr.etf_research_basket()
+        self.assertEqual(reg["suggested_exposure"], 0.25)
+        self.assertTrue(reg["spike_today"])
 
 
 class TestSuggestedExposure(unittest.TestCase):
