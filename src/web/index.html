@@ -469,6 +469,8 @@ document.querySelectorAll("#batch-table th").forEach(th =>
     if (sortKey === key) sortDesc = !sortDesc; else { sortKey = key; sortDesc = true; }
     renderBatch();
   }));
+
+if (new URLSearchParams(location.search).get("code")) predict();
 </script>
 </body>
 </html>

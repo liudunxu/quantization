@@ -11,6 +11,7 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -33,25 +34,34 @@ TEMPLATE = """<!DOCTYPE html>
   :root {{ --bg:#0f1419; --card:#1a2129; --border:#2a3441; --text:#e6e9ed;
            --muted:#8b98a5; --up:#f6465d; --down:#2ebd85; --accent:#4a9eff;
            --warn:#f0b90b; color-scheme:dark; }}
-  html {{ background:var(--bg); }}
+  html {{ background:var(--bg); scroll-padding-top:76px; }}
   * {{ box-sizing:border-box; margin:0; padding:0; }}
-  body {{ background:var(--bg); color:var(--text); padding:16px;
+  body {{ background:var(--bg); color:var(--text); padding:16px; line-height:1.5;
          font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; }}
-  .container {{ max-width:960px; margin:0 auto; }}
+  a {{ color:var(--accent); }}
+  a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible,
+  summary:focus-visible {{ outline:2px solid var(--accent); outline-offset:3px; }}
+  .skip-link {{ position:absolute; left:-9999px; top:8px; background:var(--card); padding:10px; }}
+  .skip-link:focus {{ left:8px; z-index:100; }}
+  .container {{ max-width:1180px; margin:0 auto; }}
   h1 {{ font-size:22px; margin-bottom:4px; }}
-  .sub {{ color:var(--muted); font-size:13px; margin-bottom:16px; }}
+  .sub {{ color:var(--muted); font-size:13px; margin-bottom:16px; line-height:1.7; }}
   .card {{ background:var(--card); border:1px solid var(--border);
            border-radius:12px; padding:16px; overflow-x:auto; }}
   table {{ width:100%; border-collapse:collapse; font-size:14px; }}
   th,td {{ padding:8px 10px; text-align:left; border-bottom:1px solid var(--border); }}
-  th {{ color:var(--muted); font-size:12px; }}
-  th[data-i] {{ cursor:pointer; user-select:none; white-space:nowrap; }}
-  th[data-i]:hover {{ color:var(--text); }}
+  th {{ color:var(--muted); font-size:12px; white-space:nowrap; }}
+  .sort-button {{ min-height:44px; border:0; background:transparent; color:inherit;
+                  font:inherit; cursor:pointer; padding:0; white-space:nowrap; }}
+  .sort-button:hover {{ color:var(--text); }}
+  .sort-icon {{ display:inline-block; min-width:14px; color:var(--muted); }}
   .UP {{ color:var(--up); font-weight:600; }}
   .DOWN {{ color:var(--down); font-weight:600; }}
   .NEUTRAL {{ color:var(--muted); }}
   .name {{ white-space:nowrap; }}
-  .factors {{ font-size:12px; color:var(--muted); max-width:340px; }}
+  .stock-link {{ color:var(--text); text-decoration:none; }}
+  .stock-link:hover {{ color:var(--accent); text-decoration:underline; }}
+  .factors {{ font-size:12px; color:var(--muted); max-width:380px; }}
   .f {{ margin:0 0 8px; }}
   .f:last-child {{ margin-bottom:0; }}
   .imp {{ display:inline-block; font-size:10px; padding:1px 5px; border-radius:4px;
@@ -63,69 +73,136 @@ TEMPLATE = """<!DOCTYPE html>
   .tier-warm {{ background:rgba(74,158,255,.25); color:var(--accent); }}
   .tier-wait {{ background:rgba(139,152,165,.25); color:var(--muted); }}
   .tier-risk {{ background:rgba(240,185,11,.25); color:var(--warn); }}
+  .focus-meta {{ display:flex; flex-wrap:wrap; gap:6px; margin:10px 0 2px; }}
+  .focus-meta span {{ border:1px solid var(--border); border-radius:999px; padding:3px 9px;
+                      color:var(--muted); font-size:11px; }}
   .focus-item {{ margin:0 0 10px; font-size:14px; }}
   .focus-item:last-child {{ margin-bottom:0; }}
-  .focus-risk {{ margin:10px 0; font-size:14px; line-height:1.7; }}
+  .focus-risk {{ margin:10px 0; font-size:13px; line-height:1.7; }}
+  .risk-group {{ display:grid; grid-template-columns:132px 1fr; gap:8px; margin:6px 0; }}
+  .risk-group .imp {{ align-self:start; justify-self:start; margin-top:2px; }}
+  .risk-stocks {{ min-width:0; }}
   #pro-section {{ margin-bottom:16px; }}
   #pro-section > summary {{ cursor:pointer; font-size:14px; color:var(--muted);
+                            min-height:44px; display:flex; align-items:center;
                             padding:12px 16px; background:var(--card);
                             border:1px solid var(--border); border-radius:12px; }}
   #pro-section > summary:hover {{ color:var(--text); border-color:var(--accent); }}
   #pro-section[open] > summary {{ margin-bottom:12px; }}
+  .section-nav {{ position:sticky; top:0; z-index:20; display:flex; gap:8px;
+                  overflow-x:auto; padding:8px 0; margin-bottom:12px; background:var(--bg); }}
+  .section-nav a {{ flex:0 0 auto; min-height:44px; display:flex; align-items:center;
+                    padding:8px 14px; border:1px solid var(--border); border-radius:8px;
+                    color:var(--muted); text-decoration:none; font-size:13px; }}
+  .section-nav a.active {{ color:var(--text); border-color:var(--accent); background:var(--card); }}
+  .pro-panel {{ display:none; }}
+  .pro-panel.active {{ display:block; }}
   .why {{ color:var(--muted); font-size:11px; margin-top:2px; line-height:1.5; }}
   .legend {{ font-size:12px; color:var(--muted); margin:0 0 10px; line-height:2; }}
+  .signal-toolbar {{ display:grid; grid-template-columns:minmax(220px,2fr) repeat(3,minmax(130px,1fr)) auto;
+                     gap:10px; align-items:end; margin-bottom:12px; }}
+  .filter-field {{ min-width:0; }}
+  .filter-field label {{ display:block; color:var(--muted); font-size:11px; margin-bottom:4px; }}
+  .filter-field input, .filter-field select {{ width:100%; min-height:44px; border:1px solid var(--border);
+      border-radius:8px; background:var(--bg); color:var(--text); padding:8px 10px; font-size:13px; }}
+  .reset-button {{ min-height:44px; border:1px solid var(--border); border-radius:8px;
+                   background:var(--bg); color:var(--muted); padding:8px 12px; cursor:pointer; }}
+  .reset-button:hover {{ color:var(--text); border-color:var(--accent); }}
+  .filter-status {{ color:var(--muted); font-size:12px; margin-bottom:10px; }}
+  .signal-row[hidden] {{ display:none !important; }}
+  .no-results {{ padding:24px 8px; text-align:center; color:var(--muted); }}
+  .table-hint {{ display:none; }}
   footer {{ color:var(--muted); font-size:12px; text-align:center; margin:20px 0; }}
   footer a {{ color:var(--accent); }}
   .nav {{ display:flex; gap:8px; flex-wrap:wrap; margin:0 0 14px; }}
-  .nav a {{ padding:8px 14px; border-radius:8px; border:1px solid var(--border);
+  .nav a {{ min-height:44px; display:flex; align-items:center; padding:8px 14px;
+            border-radius:8px; border:1px solid var(--border);
             background:var(--card); color:var(--muted); text-decoration:none; font-size:13px; }}
   .nav a:hover {{ color:var(--text); border-color:var(--accent); }}
   .nav a.active {{ color:var(--text); border-color:var(--accent); }}
-  /* regime banner cards (classes were referenced but never defined) */
   .grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; }}
   .kv {{ background:var(--bg); border-radius:8px; padding:10px 12px; }}
   .kv .k {{ color:var(--muted); font-size:12px; margin-bottom:4px; }}
   .kv .v {{ font-size:16px; font-weight:600; }}
   th:first-child, td:first-child {{ position:sticky; left:0; background:var(--card); }}
+  @media (max-width:760px) {{
+    .signal-toolbar {{ grid-template-columns:1fr 1fr; }}
+    .filter-search {{ grid-column:1 / -1; }}
+    .reset-button {{ align-self:end; }}
+  }}
   @media (max-width:600px) {{
     body {{ padding:10px; }}
     .card {{ padding:12px; }}
     h1 {{ font-size:19px; }}
     th, td {{ padding:6px; font-size:13px; }}
     th {{ font-size:11px; }}
-    .factors {{ max-width:220px; font-size:11px; }}
+    .risk-group {{ grid-template-columns:1fr; gap:2px; }}
+    #signals-panel .card {{ overflow:visible; }}
+    #signals {{ display:block; }}
+    #signals thead {{ display:none; }}
+    #signals tbody {{ display:block; }}
+    #signals tr.signal-row {{ display:grid; grid-template-columns:1fr auto; gap:4px 12px;
+                              padding:14px 0; border-bottom:1px solid var(--border); }}
+    #signals td {{ position:static; background:transparent; border:0; padding:0;
+                   white-space:normal; }}
+    #signals td:nth-child(1) {{ grid-column:1; grid-row:1; color:var(--muted); font-size:11px; }}
+    #signals td:nth-child(2) {{ grid-column:1; grid-row:2; font-size:16px; font-weight:600; }}
+    #signals td:nth-child(3) {{ grid-column:2; grid-row:1 / 3; text-align:right; align-self:start; }}
+    #signals td:nth-child(4) {{ grid-column:1; grid-row:3; }}
+    #signals td:nth-child(5) {{ grid-column:2; grid-row:3; text-align:right; }}
+    #signals td:nth-child(6) {{ grid-column:1 / -1; grid-row:4; margin-top:6px; }}
+    #signals td[data-label]::before {{ content:attr(data-label) " "; color:var(--muted);
+                                       font-size:11px; font-weight:400; }}
+    #signals .factors {{ max-width:none; font-size:12px; }}
+    #signals .name {{ white-space:normal; }}
+    .table-hint {{ display:block; }}
   }}
 </style>
 </head>
 <body>
+<a class="skip-link" href="#overview-panel" data-open-pro>跳到专业研究内容</a>
 <div class="container">
-  <h1>📈 每日股票信号</h1>
+  <h1>每日股票信号</h1>
   <div class="sub" data-gen="{generated}" data-ref="{reference}">生成时间：{generated}（北京时间）· 数据日期：{reference} · 预测日：{target} ·
     每天收盘后更新 · 仅供研究，不构成投资建议</div>
-  <nav class="nav">
-    <a class="active" href="./">每日信号</a>
+  <nav class="nav" aria-label="产品导航">
+    <a class="active" href="./" aria-current="page">每日信号</a>
     <a href="https://quantization.onrender.com/">交互应用 · 单股预测 / 批量扫描</a>
   </nav>
   {stale_banner}
   {focus}
   <details id='pro-section'>
-  <summary>专业研究区（市场状态 · 复盘 · AI 研究 · 全部信号）· 点击展开</summary>
+  <summary><span id='pro-summary-label'>专业研究区（市场 · 信号 · 风险事件 · AI · 复盘）· 点击展开</span></summary>
   <div class='legend' style='margin:0 0 12px'>默认按<b>趋势MA50强度</b>排序 · 基于最新收盘研究<b>预测日</b>的收盘到收盘方向；
     开盘跳空无法由事后入场获得，A股新买入还受 T+1 限制 · 当前未证明扣费后具有正收益，不构成投资建议</div>
-  {action}
-  {regime}
-  {review}
-  {commentary}
-  {decision_research}
-  {strength}
-  <div class="card">
-    {table}
-  </div>
-  {hk_gap}
-  {etf_volume}
-  {calendar}
+  <nav class='section-nav' aria-label='专业研究分区'>
+    <a href='#overview-panel' data-panel='overview-panel' class='active' aria-current='true'>市场总览</a>
+    <a href='#signals-panel' data-panel='signals-panel'>全部信号</a>
+    <a href='#events-panel' data-panel='events-panel'>风险与事件</a>
+    <a href='#ai-panel' data-panel='ai-panel'>AI 研究</a>
+    <a href='#review-panel' data-panel='review-panel'>历史复盘</a>
+  </nav>
+  <section id='overview-panel' class='pro-panel active' aria-label='市场总览'>
+    {regime}
+    {hk_gap}
+    {etf_volume}
+  </section>
+  <section id='signals-panel' class='pro-panel' aria-label='全部信号'>
+    <div class="card">{table}</div>
+  </section>
+  <section id='events-panel' class='pro-panel' aria-label='风险与事件'>
+    {market_context}
+    {calendar}
+  </section>
+  <section id='ai-panel' class='pro-panel' aria-label='AI 研究'>
+    {commentary}
+    {decision_research}
+  </section>
+  <section id='review-panel' class='pro-panel' aria-label='历史复盘'>
+    {review}
+  </section>
   </details>
-  <footer>由 GitHub Actions 每日自动生成 · 点击表头排序 · 单股查询见上方「交互应用」 · <a href="api.json">JSON API</a></footer>
+  <footer>由 GitHub Actions 每日自动生成 · 信号支持搜索、筛选与表头排序 · <a href="api.json">JSON API</a></footer>
 </div>
 <script>
 (function() {{
@@ -158,13 +235,50 @@ TEMPLATE = """<!DOCTYPE html>
   if (lag > 1) {{
     warn('⚠️ 数据日期 ' + refDate + ' 比生成日期落后 ' + lag + ' 个工作日（若非长假，请检查数据源是否失效）。');
   }}
+  const pro = document.getElementById('pro-section');
+  const panelLinks = Array.from(document.querySelectorAll('.section-nav a[data-panel]'));
+  const panels = Array.from(document.querySelectorAll('.pro-panel'));
+  function activatePanel(id, updateHash) {{
+    if (!pro || !panels.some(panel => panel.id === id)) return;
+    pro.open = true;
+    panels.forEach(panel => panel.classList.toggle('active', panel.id === id));
+    panelLinks.forEach(link => {{
+      const active = link.dataset.panel === id;
+      link.classList.toggle('active', active);
+      if (active) link.setAttribute('aria-current', 'true');
+      else link.removeAttribute('aria-current');
+    }});
+    if (updateHash) history.replaceState(null, '', '#' + id);
+  }}
+  panelLinks.forEach(link => link.addEventListener('click', event => {{
+    event.preventDefault();
+    activatePanel(link.dataset.panel, true);
+  }}));
+  document.querySelectorAll('[data-open-pro]').forEach(link => link.addEventListener('click', () => {{
+    activatePanel(link.getAttribute('href').slice(1), false);
+    pro.scrollIntoView({{block:'start'}});
+  }}));
+  window.addEventListener('hashchange', () => activatePanel(location.hash.slice(1), false));
+  if (pro) {{
+    const initialPanel = location.hash.slice(1);
+    if (panels.some(panel => panel.id === initialPanel)) {{
+      activatePanel(initialPanel, false);
+      pro.scrollIntoView({{block:'start'}});
+    }}
+    pro.addEventListener('toggle', () => {{
+      const label = document.getElementById('pro-summary-label');
+      label.textContent = '专业研究区（市场 · 信号 · 风险事件 · AI · 复盘）· 点击'
+        + (pro.open ? '收起' : '展开');
+    }});
+  }}
+
   const table = document.getElementById('signals');
   if (!table) return;
   const ths = table.querySelectorAll('th[data-i]');
-  let sortI = 3, desc = true;  // 默认: MA50乖离降序（专业研究视图）
-  function apply() {{
-    const tbody = table.tBodies[0];
-    const rows = Array.from(tbody.rows);
+  const tbody = table.tBodies[0];
+  const rows = Array.from(tbody.rows);
+  let sortI = 3, desc = true;
+  function applySort() {{
     rows.sort((a, b) => {{
       const av = a.cells[sortI].dataset.v, bv = b.cells[sortI].dataset.v;
       const an = parseFloat(av), bn = parseFloat(bv);
@@ -172,20 +286,67 @@ TEMPLATE = """<!DOCTYPE html>
         : String(av).localeCompare(String(bv), 'zh');
       return desc ? -cmp : cmp;
     }});
-    rows.forEach(r => tbody.appendChild(r));
+    rows.forEach(row => tbody.appendChild(row));
     ths.forEach(th => {{
-      const i = +th.dataset.i;
-      th.textContent = th.textContent.replace(/ [↑↓⇅]$/, '')
-        + (i === sortI ? (desc ? ' ↓' : ' ↑') : ' ⇅');
+      const active = +th.dataset.i === sortI;
+      th.setAttribute('aria-sort', active ? (desc ? 'descending' : 'ascending') : 'none');
+      th.querySelector('.sort-icon').textContent = active ? (desc ? '↓' : '↑') : '⇅';
     }});
   }}
-  ths.forEach(th => th.addEventListener('click', () => {{
+  ths.forEach(th => th.querySelector('button').addEventListener('click', () => {{
     const i = +th.dataset.i;
     if (i === sortI) desc = !desc;
     else {{ sortI = i; desc = ![0, 1].includes(i); }}
-    apply();
+    applySort();
   }}));
-  apply();
+
+  const search = document.getElementById('signal-search');
+  const market = document.getElementById('signal-market');
+  const view = document.getElementById('signal-view');
+  const kind = document.getElementById('signal-kind');
+  const count = document.getElementById('filter-count');
+  const empty = document.getElementById('no-filter-results');
+  function applyFilters() {{
+    const query = search.value.trim().toLowerCase();
+    let visible = 0;
+    rows.forEach(row => {{
+      const matchesQuery = !query || row.dataset.search.includes(query);
+      const matchesMarket = market.value === 'all' || row.dataset.market === market.value;
+      const matchesKind = kind.value === 'all' || row.dataset.kind === kind.value;
+      const matchesView = view.value === 'all'
+        || (view.value === 'risk' && row.dataset.risk === '1')
+        || (view.value === 'top15' && row.dataset.top15 === '1')
+        || (['up', 'down'].includes(view.value) && row.dataset.direction === view.value);
+      const show = matchesQuery && matchesMarket && matchesKind && matchesView;
+      row.hidden = !show;
+      if (show) visible++;
+    }});
+    count.textContent = '显示 ' + visible + ' / ' + rows.length + ' 只';
+    empty.hidden = visible !== 0;
+    const url = new URL(window.location.href);
+    [['q', query, ''], ['market', market.value, 'all'],
+     ['view', view.value, 'all'], ['kind', kind.value, 'all']].forEach(([key, value, fallback]) => {{
+      if (value && value !== fallback) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+    }});
+    history.replaceState(null, '', url.pathname + url.search + url.hash);
+  }}
+  const params = new URLSearchParams(location.search);
+  search.value = params.get('q') || '';
+  [[market, 'market'], [view, 'view'], [kind, 'kind']].forEach(([control, key]) => {{
+    const value = params.get(key);
+    if (value && Array.from(control.options).some(option => option.value === value)) control.value = value;
+  }});
+  [market, view, kind].forEach(control => control.addEventListener('change', applyFilters));
+  search.addEventListener('input', applyFilters);
+  document.getElementById('reset-filters').addEventListener('click', () => {{
+    search.value = '';
+    market.value = view.value = kind.value = 'all';
+    applyFilters();
+    search.focus();
+  }});
+  applySort();
+  applyFilters();
 }})();
 </script>
 </body>
@@ -263,42 +424,6 @@ def _exposure_values(regime):
     research = (regime or {}).get("research_baskets") or {}
     return [float(m.get("suggested_exposure") or 0)
             for m in list(markets.values()) + list(research.values())]
-
-
-def action_summary(regime, review, coverage):
-    markets = (regime or {}).get("markets") or {}
-    research = (regime or {}).get("research_baskets") or {}
-    exposures = list(zip(list(markets) + list(research), _exposure_values(regime)))
-    all_zero = all(x == 0 for _, x in exposures)
-    r = (review or {}).get("review") or {}
-    execution = r.get("execution") or {}
-    n = execution.get("n", 0)
-    sessions = execution.get("sessions", 0)
-    gate = execution.get("research_gate_pass")
-    gate_text = ("研究门槛通过，仍需模拟验证" if gate else
-                 f"前向研究门槛未通过（{n} 笔 / {sessions} 个信号日）")
-    exposure_text = " · ".join(f"{name} {x:.0%}" for name, x in exposures) or "数据不足"
-    title = "空仓观察" if all_zero else "研究仓位（非自动实盘）"
-    status = "数据不完整" if coverage.get("degraded") else "研究模式"
-    emitted = coverage.get("review_emitted", 0)
-    scored = coverage.get("review_scored", 0)
-    scorable = coverage.get("review_scorable", emitted)
-    dropped = coverage.get("review_unscorable", 0)
-    if emitted:
-        coverage_text = f"复盘覆盖 {scored}/{scorable}"
-        if dropped:
-            coverage_text += f"（另有 {dropped} 条因退池无法评分）"
-    else:
-        coverage_text = "暂无复盘覆盖"
-    data_dates = sorted({m.get("data_date") for m in markets.values() if m.get("data_date")})
-    date_text = " / ".join(data_dates) if data_dates else "-"
-    return (
-        "<div class='card' style='margin-bottom:16px;border-color:var(--accent)'>"
-        f"<div style='font-size:20px;font-weight:700;margin-bottom:8px'>今日结论：{title}</div>"
-        f"<div style='font-size:14px;line-height:1.8'>{exposure_text}<br>{gate_text}<br>"
-        f"{status} · {coverage_text} · 数据日期 {date_text}</div>"
-        "<div class='why'>没有正期望证据时少交易；研究仓位只用于模拟，不自动下单。</div></div>"
-    )
 
 
 def regime_card(payload):
@@ -1048,41 +1173,34 @@ def decision_research_card(decisions, decision_stats, news_decisions, rows,
     )
 
 
-def strength_card(rows):
-    """20-day relative-strength ranking: the score ranks cross-sectionally, not daily."""
-    scored = [r for r in rows if r.get("trend_gap") is not None]
-    if not scored:
-        return ""
-    body = []
-    ranked = sorted(scored, key=lambda r: r["trend_gap"], reverse=True)[:15]
-    for i, r in enumerate(ranked, 1):
-        m20 = r.get("momentum_20d")
-        m20_str = f"{m20:+.1%}" if m20 is not None else "-"
-        factors = "；".join((r.get("bullish_factors") or [])[:2])
-        if not factors:
-            factors = "；".join((r.get("bearish_factors") or [])[:2])
-        body.append(
-            f"<tr><td>{i}</td><td>{html.escape(str(r.get('stock_code') or ''))}</td>"
-            f"<td class='name'>{html.escape(str(r.get('stock_name') or ''))}</td>"
-            f"<td>{r['trend_gap']:+.1%}</td><td>{m20_str}</td>"
-            f"<td class='factors'>{html.escape(factors)}</td></tr>"
-        )
-    return (
-        "<div class='card' style='margin-bottom:16px'>"
-        "<div style='font-size:13px;color:var(--muted);margin-bottom:6px'>"
-        "20 日相对强弱排名（前 15） · 评分 = 收盘价相对自身 MA50 的偏离，不是上涨概率</div>"
-        "<div class='legend'>横截面研究（40 只、250 个交易日、收盘到收盘、未含成本）：该评分 "
-        "1 日 RankIC≈0.005、20 日≈0.08——排序力在月级而不在日级，因此本页以相对强弱为主，"
-        "下方 1 日看涨/看跌仅作研究口径。排名不构成收益承诺，样本有幸存者偏差。</div>"
-        "<table><thead><tr><th>#</th><th>代码</th><th>名称</th><th>评分(vs MA50)</th>"
-        "<th>20日动量</th><th>主要因素</th></tr></thead>"
-        f"<tbody>{''.join(body)}</tbody></table></div>"
-    )
-
-
 FOCUS_TIER_CLASS = {"值得关注": "tier-hot", "可以留意": "tier-warm",
                     "先观望": "tier-wait", "注意风险": "tier-risk"}
 FOCUS_TIER_ORDER = {"值得关注": 0, "可以留意": 1, "先观望": 2, "注意风险": 3}
+
+
+def _stock_link(code, text=None):
+    value = str(code or "")
+    label = str(text if text is not None else value)
+    url = "https://quantization.onrender.com/?code=" + quote(value, safe="")
+    return (f"<a class='stock-link' href='{html.escape(url)}' "
+            f"title='打开 {html.escape(value)} 单股研究'>{html.escape(label)}</a>")
+
+
+def _market_and_kind(row):
+    code = str(row.get("stock_code") or "").upper()
+    name = str(row.get("stock_name") or "")
+    market = str(row.get("market") or "").lower()
+    aliases = {"a股": "a_share", "港股": "hk", "美股": "us"}
+    market = aliases.get(market, market)
+    if market not in ("a_share", "hk", "us"):
+        market = "hk" if code.endswith(".HK") else "a_share" if code.endswith((".SZ", ".SH")) else "us"
+    if "ETF" in name.upper():
+        kind = "etf"
+    elif "指数" in name or code in {"000001.SH", "399001.SZ", "399006.SZ"}:
+        kind = "index"
+    else:
+        kind = "stock"
+    return market, kind
 
 
 def _short_term_risks(r):
@@ -1160,14 +1278,33 @@ def _focus_market_line(regime):
     return headline, parts, all_zero
 
 
-def focus_card(rows, regime, coverage, reference=None, scan_failed=False, stale_date=None):
-    """Plain-language 'what to watch today' card; jargon lives in the pro section."""
+def focus_card(rows, regime, coverage, reference=None, scan_failed=False, stale_date=None,
+               review=None):
+    """Plain-language daily summary with research status and grouped risks."""
     headline, market_parts, all_zero = _focus_market_line(regime)
     head = ("<div style='font-size:20px;font-weight:700;margin-bottom:8px'>今日关注</div>"
             f"<div style='font-size:15px;line-height:1.8'>{html.escape(headline)}")
     if market_parts:
         head += "<br>" + " · ".join(html.escape(p) for p in market_parts)
     head += "</div>"
+    markets = (regime or {}).get("markets") or {}
+    exposure_text = " · ".join(
+        f"{name} {float(values.get('suggested_exposure') or 0):.0%}"
+        for name, values in markets.items()
+    )
+    status = [f"研究仓位：{'空仓观察' if all_zero else exposure_text or '数据不足'}"]
+    expected = (coverage or {}).get("expected", 0)
+    if expected:
+        status.append(f"数据覆盖 {coverage.get('results', 0)}/{expected}")
+    if (coverage or {}).get("review_emitted"):
+        status.append(f"复盘 {coverage.get('review_scored', 0)}/{coverage.get('review_scorable', 0)}")
+    execution = ((review or {}).get("review") or {}).get("execution") or {}
+    if "research_gate_pass" in execution:
+        status.append("研究验证：门槛已过，仍需模拟" if execution["research_gate_pass"]
+                      else "研究验证：尚未通过")
+    head += "<div class='focus-meta'>" + "".join(
+        f"<span>{html.escape(text)}</span>" for text in status
+    ) + "</div>"
     if stale_date:
         head += (f"<div class='why' style='color:var(--warn);font-size:13px;margin-top:6px'>"
                  f"今天数据没更新成功，下面是 {html.escape(str(stale_date))} 的旧结果，仅供参考。</div>")
@@ -1179,19 +1316,16 @@ def focus_card(rows, regime, coverage, reference=None, scan_failed=False, stale_
         fresh = [r for r in rows
                  if not (reference and r.get("prediction_date")
                          and r["prediction_date"] < reference)]
-        watched, risky = [], []
+        watched = []
         for r in fresh:
             tier = _focus_tier(r)
-            if tier == "注意风险":
-                risky.append(r)
-            elif tier in ("值得关注", "可以留意"):
+            if tier == "注意风险" or any(
+                    f.get("category") == "volatility" for f in r.get("risk_flags") or []):
+                continue
+            if tier in ("值得关注", "可以留意"):
                 watched.append(r)
         watched.sort(key=lambda r: (FOCUS_TIER_ORDER[_focus_tier(r)],
                                     -(r.get("trend_gap") or 0)))
-        risky.sort(key=lambda r: (
-            not bool(_short_term_risks(r)),
-            r.get("trend_gap") if r.get("trend_gap") is not None else 999,
-        ))
         items = []
         for r in watched[:5]:
             tier = _focus_tier(r)
@@ -1199,19 +1333,35 @@ def focus_card(rows, regime, coverage, reference=None, scan_failed=False, stale_
             name = str(r.get("stock_name") or STOCK_NAMES.get(code) or code)
             items.append(
                 f"<div class='focus-item'><span class='imp {FOCUS_TIER_CLASS[tier]}'>{tier}</span>"
-                f"<b>{html.escape(name)}</b> <span class='why'>{html.escape(code)}</span>"
+                f"<b>{_stock_link(code, name)}</b> <span class='why'>{html.escape(code)}</span>"
                 f"<div class='why'>{html.escape(_focus_reason(r))}</div></div>"
             )
         risk_line = ""
-        if risky:
-            names = "、".join(
-                html.escape(str(r.get("stock_name") or r.get("stock_code") or ""))
-                + ("（" + html.escape("、".join(
-                    str(f.get("label") or "短期风险") for f in _short_term_risks(r)[:2]
-                )) + "）" if _short_term_risks(r) else "")
-                for r in risky[:3])
-            risk_line = (f"<div class='focus-risk'><span class='imp tier-risk'>注意风险</span>"
-                         f"走势偏弱或短线风险：{names}</div>")
+        reversal = [r for r in fresh if (r.get("trend_gap") or 0) > 0 and _short_term_risks(r)]
+        reversal.sort(key=lambda r: (len(_short_term_risks(r)), r.get("trend_gap") or 0), reverse=True)
+        weak = [r for r in fresh if (r.get("direction") or "").upper() == "DOWN"
+                or (r.get("trend_gap") is not None and r["trend_gap"] < 0)]
+        weak.sort(key=lambda r: r.get("trend_gap") if r.get("trend_gap") is not None else 999)
+        high_vol = [r for r in fresh if not _short_term_risks(r)
+                    and (r.get("direction") or "").upper() != "DOWN"
+                    and any(f.get("category") == "volatility" for f in r.get("risk_flags") or [])]
+        high_vol.sort(key=lambda r: r.get("atr_pct") or 0, reverse=True)
+        groups = []
+        for label, candidates in (("强趋势但短线风险", reversal), ("走势偏弱", weak),
+                                  ("高波动", high_vol)):
+            if not candidates:
+                continue
+            names = []
+            for r in candidates[:2]:
+                name = str(r.get("stock_name") or r.get("stock_code") or "")
+                risk_count = len(_short_term_risks(r))
+                suffix = f"（{risk_count}项）" if label == "强趋势但短线风险" and risk_count else ""
+                names.append(_stock_link(r.get("stock_code"), name + suffix))
+            groups.append(f"<div class='risk-group'><b>{label}</b>"
+                          f"<div class='risk-stocks'>{'、'.join(names)}</div></div>")
+        if groups:
+            risk_line = ("<div class='focus-risk'><span class='imp tier-risk'>注意风险</span>"
+                         + "".join(groups) + "</div>")
         if watched:
             label = "相对偏强（仅研究排序）" if all_zero else "最近走势偏强"
             watch_block = (f"<div class='why' style='margin:10px 0 6px'>{label}</div>"
@@ -1228,9 +1378,8 @@ def focus_card(rows, regime, coverage, reference=None, scan_failed=False, stale_
               "单日涨跌接近抛硬币，这份强弱排序更适合按月度看。"
               "当前未证明扣费后具有正收益，不构成投资建议。</div>"
               "<div style='margin-top:8px;font-size:12px'>"
-              "<a href='#pro-section' style='color:var(--accent)' "
-              "onclick=\"document.getElementById('pro-section').open=true\">"
-              "老用户？展开专业数据 ↓</a></div>")
+              "<a href='#signals-panel' style='color:var(--accent)' data-open-pro>"
+              "老用户？展开全部信号 ↓</a></div>")
     return ("<div class='card' style='margin-bottom:16px;border-color:var(--accent)'>"
             + head + body + legend + footer + "</div>")
 
@@ -1254,7 +1403,7 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
     else:
         rows = sorted(rows, key=lambda r: (r.get("trend_gap") if r.get("trend_gap") is not None else -999), reverse=True)
         body = []
-        for r in rows:
+        for index, r in enumerate(rows):
             d = (r.get("direction") or "NEUTRAL").upper()
             det = ((r.get("bullish_details") if d == "UP"
                     else r.get("bearish_details") if d == "DOWN" else [])) or []
@@ -1297,6 +1446,11 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                            f"{''.join(risk_parts)}<div class='why'>仅使用已完成收盘K线；"
                            "形态用于风险解释，不改变MA50主方向。</div></details>" + factors)
             code, name = r.get("stock_code", ""), r.get("stock_name", "")
+            market, kind = _market_and_kind(r)
+            search_text = html.escape(f"{code} {name}".lower(), quote=True)
+            code_attr = html.escape(str(code), quote=True)
+            name_attr = html.escape(str(name), quote=True)
+            top15 = "1" if index < 15 and r.get("trend_gap") is not None else "0"
             rule = r.get("strategy_rule")
             rule_tag = (f"<div style='font-size:11px;color:var(--muted);font-weight:400'>"
                         f"规则 {html.escape(str(rule))}</div>") if rule else ""
@@ -1318,17 +1472,38 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             m20_cls = "UP" if (m20 or 0) > 0 else "DOWN"
             m20_v = m20 if m20 is not None else -999
             body.append(
-                f"<tr><td data-v='{code}'>{code}</td>"
-                f"<td data-v='{name}' class='name'>{name}{stale}</td>"
+                f"<tr class='signal-row' data-market='{market}' data-kind='{kind}'"
+                f" data-direction='{d.lower()}' data-risk='{1 if risks else 0}'"
+                f" data-top15='{top15}' data-search='{search_text}'>"
+                f"<td data-v='{code_attr}'>{_stock_link(code)}</td>"
+                f"<td data-v='{name_attr}' class='name'>{_stock_link(code, name)}{stale}</td>"
                 f"<td data-v='{DIR_RANK.get(d, 1)}' class='{d}'>{direction}{rule_tag}</td>"
-                f"<td data-v='{trend_v}' class='{trend_cls}'>{trend_str}</td>"
-                f"<td data-v='{m20_v}' class='{m20_cls}'>{m20_str}</td>"
+                f"<td data-v='{trend_v}' data-label='MA50' class='{trend_cls}'>{trend_str}</td>"
+                f"<td data-v='{m20_v}' data-label='20日动量' class='{m20_cls}'>{m20_str}</td>"
                 f"<td class='factors'>{factors}</td></tr>"
             )
         min_samples = (signal_stats or {}).get("min_samples", 30)
         min_sessions = (signal_stats or {}).get("min_sessions", 10)
         gate_label = f"样本 ≥{min_samples} 条且 ≥{min_sessions} 个信号日"
         table = (
+            "<div class='signal-toolbar' aria-label='信号筛选'>"
+            "<div class='filter-field filter-search'><label for='signal-search'>搜索代码或名称</label>"
+            "<input id='signal-search' type='search' placeholder='例如：0100.HK 或 MiniMax' autocomplete='off'></div>"
+            "<div class='filter-field'><label for='signal-market'>市场</label><select id='signal-market'>"
+            "<option value='all'>全部市场</option><option value='a_share'>A股</option>"
+            "<option value='hk'>港股</option><option value='us'>美股</option></select></div>"
+            "<div class='filter-field'><label for='signal-view'>方向与研究视图</label><select id='signal-view'>"
+            "<option value='all'>全部信号</option><option value='up'>中期看涨</option>"
+            "<option value='down'>中期看跌</option><option value='risk'>有风险标记</option>"
+            "<option value='top15'>相对强弱前15</option></select></div>"
+            "<div class='filter-field'><label for='signal-kind'>类型</label><select id='signal-kind'>"
+            "<option value='all'>全部类型</option><option value='stock'>股票</option>"
+            "<option value='etf'>ETF</option><option value='index'>指数</option></select></div>"
+            "<button id='reset-filters' class='reset-button' type='button'>重置</button></div>"
+            f"<div id='filter-count' class='filter-status' role='status' aria-live='polite'>显示 {len(rows)} / {len(rows)} 只</div>"
+            "<div class='legend table-hint'>点击代码或名称打开单股研究；短期风险与主要因素可展开。</div>"
+            "<details class='methodology' style='margin-bottom:12px'><summary style='cursor:pointer;color:var(--muted);font-size:12px'>"
+            "指标、命中率与统计口径</summary><div style='margin-top:10px'>"
             "<div class='legend'>因素重要程度："
             "<span class='imp imp3'>高</span>1 日命中率 ≥55%　"
             "<span class='imp imp2'>中</span>50–55%　"
@@ -1347,11 +1522,17 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             "<div class='legend'>「实时记录 1 日命中率」= 该指标实际发出的历史信号方向与次日收盘到收盘涨跌一致的比例，"
             f"来自持久化信号台账（{gate_label}才显示命中率，95%CI 按信号日聚类计算；不含交易成本，也不是可执行收益）。"
             "标「滞后」的行数据未更新到最新收盘，其预测日早于基准，不作为当日参考。</div>"
+            "<div class='legend'>「相对强弱前15」按收盘价相对自身 MA50 的偏离排序，不是上涨概率；"
+            "横截面研究的排序力主要体现在月级，样本有幸存者偏差。</div></div></details>"
             "<table id='signals'><thead><tr>"
-            "<th data-i='0'>代码</th><th data-i='1'>名称</th><th data-i='2'>MA50方向</th>"
-            "<th data-i='3'>趋势方向（vs MA50）</th><th data-i='4'>20日动量</th>"
+            "<th data-i='0' aria-sort='none'><button class='sort-button' type='button'>代码 <span class='sort-icon' aria-hidden='true'>⇅</span></button></th>"
+            "<th data-i='1' aria-sort='none'><button class='sort-button' type='button'>名称 <span class='sort-icon' aria-hidden='true'>⇅</span></button></th>"
+            "<th data-i='2' aria-sort='none'><button class='sort-button' type='button'>MA50方向 <span class='sort-icon' aria-hidden='true'>⇅</span></button></th>"
+            "<th data-i='3' aria-sort='descending'><button class='sort-button' type='button'>趋势方向（vs MA50） <span class='sort-icon' aria-hidden='true'>↓</span></button></th>"
+            "<th data-i='4' aria-sort='none'><button class='sort-button' type='button'>20日动量 <span class='sort-icon' aria-hidden='true'>⇅</span></button></th>"
             "<th>主要因素</th>"
             "</tr></thead><tbody>" + "".join(body) + "</tbody></table>"
+            "<div id='no-filter-results' class='no-results' hidden>没有符合当前条件的信号，请调整筛选。</div>"
         )
     fallbacks = fallbacks or {}
     coverage = _coverage(rows, regime, review)
@@ -1377,16 +1558,15 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                            reference=reference or "-",
                            stale_banner=stale_banner,
                            focus=focus_card(rows, regime, coverage, reference, scan_failed,
-                                            stale_date=signals_stale),
-                           action=action_summary(regime, review, coverage),
+                                            stale_date=signals_stale, review=review),
                            regime=_stale_note("regime", fallbacks) + regime_card(regime),
                            commentary=_stale_note("commentary", fallbacks)
-                           + _stale_note("market_context", fallbacks)
-                           + market_context_card(market_context) + commentary_card(commentary),
+                           + commentary_card(commentary),
+                           market_context=_stale_note("market_context", fallbacks)
+                           + market_context_card(market_context),
                            decision_research=decision_note + decision_research_card(
                                decisions, decision_stats, news_decisions, rows,
                                decision_quality, risk_brief),
-                           strength=strength_card(rows),
                            review=_stale_note("review", fallbacks) + review_card(review),
                            hk_gap=_stale_note("hk_gap", fallbacks) + hk_gap_card(hk_gap),
                            etf_volume=_stale_note("etf_volume", fallbacks) + etf_volume_card(etf_volume),

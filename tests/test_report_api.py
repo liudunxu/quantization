@@ -272,7 +272,7 @@ class TestReportApi(unittest.TestCase):
         self.assertIn("仅 3 个信号日，不足 10 个", short)
         self.assertIn("暂不给命中率", short)
 
-    def test_sort_targets_signals_table_not_the_first_card_table(self):
+    def test_sort_targets_signals_table_and_supports_keyboard(self):
         rows = [{"stock_code": "X", "direction": "UP", "trend_gap": 0.1}]
         review = {"review": {"date": "2026-12-14", "n": 1, "hits": 1,
                              "rows": [{"code": "X", "predicted": 1, "actual": 0.01,
@@ -280,10 +280,11 @@ class TestReportApi(unittest.TestCase):
         html = build_report.build(rows, "2026-12-15 08:00", "2026-12-16", review=review)
         self.assertIn("<table id='signals'>", html)
         self.assertIn("getElementById('signals')", html)
-        # The review card really does emit a table before the signals table.
-        self.assertLess(html.index("<table"), html.index("<table id='signals'>"))
+        self.assertIn("class='sort-button' type='button'", html)
+        self.assertIn("aria-sort='descending'", html)
+        self.assertIn("id='review-panel'", html)
 
-    def test_strength_card_ranks_by_score_and_marks_daily_direction_research(self):
+    def test_strength_rank_is_a_filter_instead_of_duplicate_table(self):
         rows = [
             {"stock_code": "A", "stock_name": "甲", "direction": "UP", "trend_gap": 0.02,
              "momentum_20d": 0.03, "bullish_factors": ["均线多头"]},
@@ -291,13 +292,10 @@ class TestReportApi(unittest.TestCase):
              "momentum_20d": 0.08, "bullish_factors": ["<b>放量</b>"]},
         ]
         page = build_report.build(rows, "2026-12-22 08:00", "2026-12-23")
-        self.assertIn("20 日相对强弱排名", page)
-        self.assertIn("1 日看涨/看跌仅作研究口径", page)
-        # Scope to the strength card: the focus card above it orders by attention
-        # tier (risk first), not by score.
-        strength = page[page.index("20 日相对强弱排名"):]
-        self.assertLess(strength.index(">乙<"), strength.index(">甲<"))  # higher score ranks first
-        self.assertIn("&lt;b&gt;放量&lt;/b&gt;", page)
+        self.assertIn("<option value='top15'>相对强弱前15</option>", page)
+        self.assertNotIn("20 日相对强弱排名（前 15）", page)
+        self.assertEqual(page.count("data-top15='1'"), 2)
+        self.assertIn("排序力主要体现在月级", page)
 
     def test_partial_shadow_run_discloses_sample_size(self):
         decisions = {"model": "m", "session": "2026-12-18", "sampled": 30, "items": [{

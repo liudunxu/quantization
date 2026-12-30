@@ -6,7 +6,7 @@
 
 | 页面 | 地址 | 内容 |
 |------|------|------|
-| 每日信号 | https://stock.zkwatcher.top/ | 今日关注白话摘要 + 可展开专业研究区（市场状态/复盘/个股趋势表） |
+| 每日信号 | https://stock.zkwatcher.top/ | 今日摘要 + 五类分区研究区；信号搜索/筛选、手机股票卡片、单股深链接 |
 | 交互应用 | https://quantization.onrender.com/ | 单股 MA50 研究、批量扫描、市场篮子状态 |
 | 静态 JSON API | https://stock.zkwatcher.top/api.json | 与每日页同源，可跨域读取 |
 

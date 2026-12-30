@@ -123,6 +123,32 @@ class TestFocusCard(unittest.TestCase):
         self.assertIn("今日无信号，先观望", empty)
         no_candidate = build_report.focus_card([RISKY], BULL_FULL, {})
         self.assertIn("今日无值得关注的个股", no_candidate)
+    def test_focus_groups_reversal_weak_and_volatility_risks(self):
+        reversal = dict(STRONG, stock_code="0100.HK", stock_name="MiniMax", risk_flags=[
+            {"category": "pattern", "label": "高位看跌吞没"},
+            {"category": "momentum", "label": "上涨动能减弱"},
+        ])
+        volatile = dict(STRONG, stock_code="V", stock_name="高波动股", risk_flags=[
+            {"category": "volatility", "label": "高波动风险"},
+        ], atr_pct=0.08)
+        card = build_report.focus_card([RISKY, volatile, reversal], ALL_ZERO, {})
+        self.assertIn("强趋势但短线风险", card)
+        self.assertIn("MiniMax（2项）", card)
+        self.assertIn("走势偏弱", card)
+        self.assertIn("高波动", card)
+        self.assertIn("https://quantization.onrender.com/?code=0100.HK", card)
+        self.assertLess(card.index("MiniMax"), card.index("风险股"))
+        self.assertEqual(card.count("focus-item"), 0)
+
+    def test_focus_displays_research_status_and_coverage(self):
+        coverage = {"expected": 2, "results": 2, "review_emitted": 2,
+                    "review_scored": 2, "review_scorable": 2}
+        review = {"review": {"execution": {"research_gate_pass": False}}}
+        card = build_report.focus_card([STRONG], ALL_ZERO, coverage, review=review)
+        self.assertIn("研究仓位：空仓观察", card)
+        self.assertIn("数据覆盖 2/2", card)
+        self.assertIn("复盘 2/2", card)
+        self.assertIn("研究验证：尚未通过", card)
 
 
 class TestFocusPageLayout(unittest.TestCase):
@@ -141,10 +167,24 @@ class TestFocusPageLayout(unittest.TestCase):
         focus = page[:page.index("<details id='pro-section'>")]
         self.assertNotIn("<table", focus)
 
-    def test_signals_table_sort_script_untouched(self):
+    def test_signals_table_has_filters_mobile_cards_and_accessible_sort(self):
         page = build_report.build([STRONG], "2026-12-23 19:00", "2026-12-24")
         self.assertIn("<table id='signals'>", page)
         self.assertIn("getElementById('signals')", page)
+        self.assertIn("id='signal-search'", page)
+        self.assertIn("id='signal-market'", page)
+        self.assertIn("id='signal-view'", page)
+        self.assertIn("id='signal-kind'", page)
+        self.assertIn("#signals tr.signal-row", page)
+        self.assertIn("class='sort-button' type='button'", page)
+        self.assertIn("data-panel='events-panel'", page)
+        self.assertIn("data-panel='ai-panel'", page)
+
+    def test_stock_deep_link_opens_and_runs_single_stock_prediction(self):
+        page = build_report.build([STRONG], "2026-12-23 19:00", "2026-12-24")
+        self.assertIn("https://quantization.onrender.com/?code=A", page)
+        app = (Path(__file__).parent.parent / "src" / "web" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('if (new URLSearchParams(location.search).get("code")) predict();', app)
 
 
 if __name__ == "__main__":
