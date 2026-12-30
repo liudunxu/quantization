@@ -190,10 +190,22 @@ class TestReportApi(unittest.TestCase):
                 "title": "<script>alert(1)</script> 回购公告", "material": True,
                 "material_probability": 0.9, "impact": "positive",
             }]}), encoding="utf-8")
+            quality = d / "decision_quality.json"
+            quality.write_text(json.dumps({"evaluated": 12}), encoding="utf-8")
+            brief = d / "risk_brief.json"
+            brief.write_text(json.dumps({
+                "schema_version": "grounded-risk-brief-v1",
+                "prompt_sha256": "a" * 64, "items": [],
+            }), encoding="utf-8")
+            context = d / "market_context.json"
+            context.write_text(json.dumps({
+                "schema_version": "market-context-v1",
+                "data_coverage": {"external_markets": {"expected": 11, "returned": 11}},
+            }), encoding="utf-8")
             out = d / "site"
             argv = ["build_report.py", str(signals), str(out)]
             argv += [str(d / f"missing-{i}.json") for i in range(7)]
-            argv += [str(decisions), str(stats), str(news)]
+            argv += [str(decisions), str(stats), str(news), str(quality), str(brief), str(context)]
             with mock.patch.object(sys, "argv", argv):
                 build_report.main()
             page = (out / "index.html").read_text(encoding="utf-8")
@@ -211,6 +223,10 @@ class TestReportApi(unittest.TestCase):
         self.assertEqual(api["decisions"]["model"], "decider:free")
         self.assertEqual(api["decision_stats"]["indicators"]["_decider"]["h1"]["n"], 30)
         self.assertEqual(len(api["news_decisions"]["items"]), 1)
+        self.assertEqual(api["decision_quality"]["evaluated"], 12)
+        self.assertEqual(api["risk_brief"]["prompt_sha256"], "a" * 64)
+        self.assertEqual(api["market_context"]["schema_version"], "market-context-v1")
+        self.assertEqual(api["market_context"]["data_coverage"]["external_markets"]["returned"], 11)
 
     def test_decision_research_pending_sample_progress(self):
         decisions = {"model": "m", "session": "2026-12-18", "items": [{

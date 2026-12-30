@@ -241,7 +241,8 @@ flowchart LR
   该上下文作为 control/risk **共同输入**，两组仍只差个股风险详情；外部市场涨跌仅作背景，不直接映射个股方向。
   模型输入使用紧凑字段（外部收益/日期、FRED 数值/观察期、事件摘要截断），完整来源与 URL 只保留在页面和快照；
   `data_coverage` 披露外部/FRED 返回数与期望数。外部缓存回退后按当前交易日历重算 `stale`，无法核验则显式标记。
-  每日页展示事件来源链接、情绪计算值、外部行情、FRED 观察期、数据完整性和覆盖限制。
+  每日页展示事件来源链接、情绪计算值、外部行情、FRED 观察期、数据完整性和覆盖限制；
+  `api.json` 同步导出 `market_context`、`risk_brief` 与 `decision_quality`，供外部审计和复核。
 - **LLM 多期限影子实验与概率评分**（`scripts/llm_decisions.py`）：通过 `POST /api/v1/decisions` 调用
   零价、文本输入的 Decisions 模型；留空 `OPENROUTER_DECISION_MODEL` 时自动发现并探测候选模型。
   `shadow` 每日从同一信号日按日期固定随机种子抽取最多 30 只股票，同次请求同时输出 1 日、5 日上涨概率，

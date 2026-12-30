@@ -1547,6 +1547,9 @@ def main():
                     "calendar": payloads["calendar"], "decisions": payloads["decisions"],
                     "decision_stats": payloads["decision_stats"],
                     "news_decisions": payloads["news_decisions"],
+                    "decision_quality": payloads["decision_quality"],
+                    "risk_brief": payloads["risk_brief"],
+                    "market_context": payloads["market_context"],
                     "results": rows}, ensure_ascii=False),
         encoding="utf-8",
     )
