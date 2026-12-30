@@ -239,7 +239,9 @@ flowchart LR
   `current_value_not_historical_vintage` 标记。FRED 是当前序列现值，观察期不等于发布日期，每日前向快照
   保存模型当时所见，禁止用修订现值回填历史。宏观另有篮子趋势/波动、HKMA 和日历。
   该上下文作为 control/risk **共同输入**，两组仍只差个股风险详情；外部市场涨跌仅作背景，不直接映射个股方向。
-  每日页展示事件来源链接、情绪计算值、外部行情、FRED 观察期和覆盖限制。
+  模型输入使用紧凑字段（外部收益/日期、FRED 数值/观察期、事件摘要截断），完整来源与 URL 只保留在页面和快照；
+  `data_coverage` 披露外部/FRED 返回数与期望数。外部缓存回退后按当前交易日历重算 `stale`，无法核验则显式标记。
+  每日页展示事件来源链接、情绪计算值、外部行情、FRED 观察期、数据完整性和覆盖限制。
 - **LLM 多期限影子实验与概率评分**（`scripts/llm_decisions.py`）：通过 `POST /api/v1/decisions` 调用
   零价、文本输入的 Decisions 模型；留空 `OPENROUTER_DECISION_MODEL` 时自动发现并探测候选模型。
   `shadow` 每日从同一信号日按日期固定随机种子抽取最多 30 只股票，同次请求同时输出 1 日、5 日上涨概率，
@@ -250,6 +252,7 @@ flowchart LR
   两个期限均以概率 >0.5 记 UP、<0.5 记 DOWN，等于 0.5 不记方向。`_decider` 保留 1 日总体连续口径，
   `_decider_5d` 为 5 日总体；`_decider_control[_5d]` / `_decider_risk[_5d]` 分别记录两组，均使用
   `source=shadow`，不混入 `live_indicators`，不改变发布信号。只采集实时前向样本，不做历史回放。
+  每条结果另存 `state_sha256`（完整推理状态的规范化 JSON 哈希）和 `context_as_of`，便于审计输入版本。
 - **概率质量**：`score` 从 Supabase 每日 `snapshots(kind=decisions)` 读取不可变概率，用信号日精确收盘和
   1/5 个交易日后真实收盘重算 Brier、同批实际上涨率常数预测的基准 Brier、技巧分数与方向命中率，
   写入 `decision_quality.json` / `snapshots(kind=decision_quality)`。Brier 越低越好，技巧为正才优于同批
@@ -263,7 +266,7 @@ flowchart LR
   `scripts/llm_risk_brief.py` 随后每天最多选 3 只有完整收盘风险事件的股票，将其技术分组、形态、匹配的重要公告
   与当日事件/情绪/外部市场/宏观上下文合并成**一次** JSON 请求，输出客观解读、后续观察条件和引用。
   不得把同时发生写成因果。代码必须覆盖全部输入股票，引用只能逐字复制该股票的公告或当日事件白名单，含买卖指令、缺漏股票、空解读或伪造引用均拒收；结果写入 `risk_brief.json` /
-  `snapshots(kind=risk_brief)`，只做风险解释，不改变方向。
+  `snapshots(kind=risk_brief)`，只做风险解释，不改变方向；产物保留 `prompt_sha256` 以审计生成输入。
 - 上述路径均使用免费额度检查、备用 Key、连续 3 次失败停止和读穿缓存；无 Key、无模型、额度耗尽或
   API 异常均退出 0，不阻塞每日报告。LLM 供应商按 failover 链选择：MiniMax 托管的 DeepSeek-Flash
   （`MINIMAX_API_KEY`，先用订阅额度）→ DeepSeek 官方 API（`DEEPSEEK_API_KEY`，按量计费）→

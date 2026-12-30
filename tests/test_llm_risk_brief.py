@@ -89,6 +89,7 @@ class TestRiskBrief(unittest.TestCase):
                     self.assertEqual(rb.main(), 0)
             payload = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual(payload["items"][0]["citations"], [citation])
+        self.assertEqual(len(payload["prompt_sha256"]), 64)
         self.assertEqual(chat.call_count, 1)
 
 

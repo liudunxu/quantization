@@ -122,6 +122,7 @@ def build_context(rows, regime, news_rows, calendar=None, generated=None, extern
         macro["coverage"]["note"] = ("外部指数与宏观资产价格按各市场最近完成交易日计算；"
                                      "官方点时CPI和政策利率序列仍未接入。")
     return {
+        "schema_version": "market-context-v1",
         "as_of": generated, "context_date": context_date,
         "same_day_events": same_day, "recent_events": recent,
         "event_coverage": "ingested" if same_day else "no_same_day_events_ingested",
@@ -135,14 +136,29 @@ def build_context(rows, regime, news_rows, calendar=None, generated=None, extern
 def stock_context(context, market, code):
     if not context:
         return {}
-    events = [event for event in context.get("same_day_events") or []
-              if event.get("code") in (code, "_market")][:4]
+    events = [{
+        "date": event.get("date"), "code": event.get("code"), "title": event.get("title"),
+        "summary": (event.get("summary") or "")[:200], "source": event.get("source"),
+        "citation": event.get("citation"),
+    } for event in context.get("same_day_events") or []
+            if event.get("code") in (code, "_market")][:4]
+    external = [{
+        "symbol": item.get("symbol"), "name": item.get("name"), "kind": item.get("kind"),
+        "data_date": item.get("data_date"), "stale": item.get("stale"),
+        "return_1d": item.get("return_1d"), "return_5d": item.get("return_5d"),
+        "return_20d": item.get("return_20d"),
+    } for item in context.get("external_markets") or []]
+    official = [{
+        "series_id": item.get("series_id"), "name": item.get("name"),
+        "observation_date": item.get("observation_date"), "value": item.get("value"),
+        "unit": item.get("unit"), "change": item.get("change"), "yoy_pct": item.get("yoy_pct"),
+        "vintage": item.get("vintage"),
+    } for item in (context.get("macro") or {}).get("official_indicators") or []]
     return {
         "as_of": context.get("as_of"), "same_day_events": events,
         "sentiment_proxy": (context.get("sentiment_proxies") or {}).get(market),
         "sentiment_method": context.get("sentiment_method"),
-        "external_markets": context.get("external_markets") or [],
-        "official_macro": (context.get("macro") or {}).get("official_indicators") or [],
+        "external_markets": external, "official_macro": official,
         "macro": ((context.get("macro") or {}).get("markets") or {}).get(market),
         "calendar": (context.get("macro") or {}).get("calendar"),
         "macro_coverage": (context.get("macro") or {}).get("coverage"),
@@ -186,6 +202,19 @@ def main():
             print(f"FRED macro skipped: {type(error).__name__}", file=sys.stderr)
         payload = build_context(rows, regime, news, calendar, external_markets=external,
                                 official_macro=official_macro)
+        from src.utils.config import get_config
+        config = get_config()
+        payload["data_coverage"] = {
+            "external_markets": {
+                "expected": len((config.get("external_markets", {}) or {}).get("symbols") or []),
+                "returned": len(external),
+            },
+            "fred_macro": {
+                "expected": len((config.get("fred_macro", {}) or {}).get("series") or []),
+                "returned": len(official_macro),
+            },
+            "same_day_events": len(payload["same_day_events"]),
+        }
         llm_decisions._write(args.out, payload, "market_context")
         print(f"market context written: events={len(payload['same_day_events'])}, "
               f"sentiment={list(payload['sentiment_proxies'])}")

@@ -688,6 +688,15 @@ def market_context_card(context):
         return ""
     sections = [f"<div class='legend'>数据截止 {html.escape(str(context.get('as_of') or '-'))}；"
                 "事件只代表已抓取材料，情绪为价格/风险代理，宏观附数据日期与覆盖范围。</div>"]
+    coverage = context.get("data_coverage") or {}
+    if coverage:
+        external_coverage = coverage.get("external_markets") or {}
+        fred_coverage = coverage.get("fred_macro") or {}
+        sections.append(
+            f"<div class='legend'>数据完整性：外部行情 {external_coverage.get('returned', 0)}/"
+            f"{external_coverage.get('expected', 0)} · FRED {fred_coverage.get('returned', 0)}/"
+            f"{fred_coverage.get('expected', 0)} · 当日事件 {coverage.get('same_day_events', 0)} 条。</div>"
+        )
     events = context.get("same_day_events") or []
     if events:
         body = []
@@ -738,6 +747,8 @@ def market_context_card(context):
                 value = values.get(key)
                 return f"{value:+.1%}" if value is not None else "-"
             stale = "（过期）" if values.get("stale") else ""
+            if values.get("freshness_checked") is False:
+                stale = "（新鲜度未核验）"
             body.append(
                 f"<tr><td>{html.escape(str(values.get('name') or values.get('symbol') or '-'))}</td>"
                 f"<td>{html.escape(str(values.get('market') or '-'))}</td>"

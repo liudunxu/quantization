@@ -72,6 +72,27 @@ def _download(symbols):
     return output
 
 
+def _refresh_staleness(rows):
+    config = get_config().get("external_markets", {}) or {}
+    calendars = {item["symbol"]: item["calendar"] for item in config.get("symbols") or []}
+    expected_by_calendar = {}
+    output = []
+    for row in rows or []:
+        item = dict(row)
+        calendar = calendars.get(item.get("symbol"))
+        try:
+            if calendar not in expected_by_calendar:
+                expected_by_calendar[calendar] = latest_completed_session(calendar)
+            expected = expected_by_calendar[calendar]
+            item["expected_data_date"] = expected.strftime("%Y-%m-%d")
+            item["stale"] = pd.Timestamp(item["data_date"]) < expected
+            item["freshness_checked"] = True
+        except Exception:
+            item["freshness_checked"] = False
+        output.append(item)
+    return output
+
+
 def fetch_external_performance():
     config = get_config().get("external_markets", {}) or {}
     symbols = config.get("symbols") or []
@@ -82,7 +103,8 @@ def fetch_external_performance():
         json.dumps(symbols, sort_keys=True).encode(),
     ).hexdigest()[:12]
     bucket = f"{day:%Y-%m-%d}:{day.hour // 6}:{config_hash}"
-    return cached_json(
+    rows = cached_json(
         "external-markets", bucket, 6 * 3600, lambda: _download(symbols),
         cache_when=lambda payload: bool(payload),
     )
+    return _refresh_staleness(rows)

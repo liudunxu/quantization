@@ -187,6 +187,7 @@ def main():
 
         result = cached_json("llm-risk-brief", cache_key, 24 * 3600, generate)
         payload = {
+            "schema_version": "grounded-risk-brief-v1", "prompt_sha256": cache_key,
             "model": result["model"], "generated": llm_decisions._generated(),
             "session": session, "items": result["items"],
             "note": "Grounded risk interpretation only; never changes published directions.",

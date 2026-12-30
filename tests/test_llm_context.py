@@ -87,7 +87,9 @@ class TestMarketContext(unittest.TestCase):
         context = _context()
         context["external_markets"] = external
         shared = lc.stock_context(context, "港股", "0700.HK")
-        self.assertEqual(shared["external_markets"], external)
+        self.assertEqual(shared["external_markets"][0]["symbol"], "^GSPC")
+        self.assertEqual(shared["external_markets"][0]["return_1d"], 0.01)
+        self.assertNotIn("close", shared["external_markets"][0])
         card = market_context_card(context)
         self.assertIn("外部市场与宏观资产", card)
         self.assertIn("标普500", card)
@@ -116,11 +118,31 @@ class TestMarketContext(unittest.TestCase):
         context = _context()
         context["macro"]["official_indicators"] = official
         shared = lc.stock_context(context, "港股", "0700.HK")
-        self.assertEqual(shared["official_macro"], official)
+        self.assertEqual(shared["official_macro"][0]["series_id"], "UNRATE")
+        self.assertNotIn("source_url", shared["official_macro"][0])
         card = market_context_card(context)
         self.assertIn("官方宏观指标", card)
         self.assertIn("美国失业率", card)
         self.assertIn("2026-11-01", card)
+    def test_cached_external_rows_recompute_staleness(self):
+        cached = [{"symbol": "^GSPC", "data_date": "2026-12-28", "stale": False}]
+        config = {"external_markets": {"symbols": [{"symbol": "^GSPC", "calendar": "XNYS"}]}}
+        with mock.patch.object(emp, "get_config", return_value=config), \
+             mock.patch.object(emp, "latest_completed_session",
+                               return_value=pd.Timestamp("2026-12-30")):
+            rows = emp._refresh_staleness(cached)
+        self.assertTrue(rows[0]["stale"])
+        self.assertTrue(rows[0]["freshness_checked"])
+        self.assertEqual(rows[0]["expected_data_date"], "2026-12-30")
+
+    def test_data_coverage_is_visible(self):
+        context = _context()
+        context["data_coverage"] = {"external_markets": {"expected": 11, "returned": 10},
+                                    "fred_macro": {"expected": 5, "returned": 5},
+                                    "same_day_events": 2}
+        card = market_context_card(context)
+        self.assertIn("外部行情 10/11", card)
+        self.assertIn("FRED 5/5", card)
 
 
 if __name__ == "__main__":

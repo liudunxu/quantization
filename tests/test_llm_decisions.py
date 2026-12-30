@@ -147,6 +147,8 @@ class TestShadow(unittest.TestCase):
             self.assertEqual(payload["items"][0]["horizons"]["h5"]["probability_up"], 0.65)
             self.assertEqual(payload["items"][0]["target_date_5d"], "2026-12-24")
             self.assertEqual(payload["experiment"]["horizons"], [1, 5])
+            self.assertEqual(payload["schema_version"], "shadow-research-v2")
+            self.assertEqual(len(payload["items"][0]["state_sha256"]), 64)
             indicators = [opinion["indicator"] for opinion in append.call_args.args[0]]
             arm = payload["items"][0]["experiment_arm"]
             self.assertEqual(indicators, [

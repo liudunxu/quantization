@@ -398,6 +398,11 @@ def experimental_state(row, regime, arm, daily_context=None):
     return state
 
 
+def state_sha256(state):
+    material = json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(material.encode()).hexdigest()
+
+
 def _probability(answer):
     if not isinstance(answer, dict) or answer.get("type") != "noul":
         raise ValueError("missing noul answer")
@@ -467,6 +472,7 @@ def cmd_shadow(args):
             "code": row["stock_code"], "prediction_date": session,
             "experiment_arm": arm, "risk_bucket": risk_bucket(row),
             "context_as_of": (daily_context or {}).get("as_of"),
+            "state_sha256": state_sha256(state),
             "target_date": state["target_date_1d"],
             "target_date_1d": state["target_date_1d"],
             "target_date_5d": state["target_date_5d"],
@@ -495,6 +501,7 @@ def cmd_shadow(args):
     if not items:
         return
     payload = {
+        "schema_version": "shadow-research-v2",
         "model": primary, "generated": _generated(), "session": session,
         "sampled": len(sample), "answered": len(items), "items": items,
         "experiment": {
