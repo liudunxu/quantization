@@ -290,6 +290,40 @@ class TestReportApi(unittest.TestCase):
         card = build_report.decision_research_card(decisions, None, None, [])
         self.assertIn("影子 1/30 条", card)
         self.assertIn("抽样 30 条中作答 1 条", card)
+    def test_multi_horizon_ablation_quality_and_grounded_brief_render(self):
+        decisions = {"model": "m", "session": "2026-12-29", "items": [{
+            "code": "0100.HK", "experiment_arm": "risk", "probability_up": 0.4,
+            "direction": "DOWN", "target_date": "2026-12-30",
+            "horizons": {"h5": {"probability_up": 0.45, "direction": "DOWN",
+                                 "target_date": "2027-01-06"}},
+        }]}
+        stats = {"min_samples": 30, "min_sessions": 10, "indicators": {
+            "_decider": {"h1": {"n": 40, "sessions": 12, "hit_rate": 0.52}},
+            "_decider_5d": {"h5": {"n": 35, "sessions": 11, "hit_rate": 0.55}},
+            "_decider_risk_5d": {"h5": {"n": 18, "sessions": 11}},
+        }}
+        quality = {"quality": {
+            "overall": {"h1": {
+                "n": 40, "sessions": 12, "brier": 0.21, "baseline_brier": 0.25,
+                "calibration": [{"bin": "≥70%", "n": 12, "mean_probability_up": 0.75,
+                                  "actual_up_rate": 0.67}],
+                "abstention": [{"threshold": 0.1, "n": 35, "sessions": 12,
+                                 "coverage": 0.875, "direction_hit_rate": 0.57}],
+            }},
+            "risk": {"h5": {
+                "n": 35, "sessions": 11, "brier": 0.2, "baseline_brier": 0.25,
+                "brier_skill": 0.2,
+            }},
+        }}
+        brief = {"items": [{"code": "0100.HK", "analysis": "中期趋势与短期形态冲突。",
+                             "watch": "观察收盘支撑。", "citations": ["2026-12-29｜公司公告"]}]}
+        card = build_report.decision_research_card(
+            decisions, stats, None, [], quality, brief,
+        )
+        for text in ("5 日累计已评分 35 条", "风险增强组", "Brier 0.200 / 基准 0.250",
+                     "技巧 +20.0%", "1日概率校准与弃权研究", "|P−0.5| ≥ 0.1",
+                     "公告 × 形态风险简报", "2026-12-29｜公司公告"):
+            self.assertIn(text, card)
 
 
 class TestStaleAnchor(unittest.TestCase):

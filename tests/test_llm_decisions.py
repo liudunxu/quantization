@@ -10,6 +10,8 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
+import pandas as pd
+
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from scripts import llm_decisions as ld
@@ -22,6 +24,16 @@ def _signal(code="000001.SZ"):
         "trend_ma50": "up", "trend_gap": 0.02, "momentum_20d": 0.03,
         "technical_signal": "BULLISH", "momentum_signal": "BULLISH",
         "bullish_factors": ["均线多头"], "bearish_factors": [],
+    }
+
+
+def _decision_result(p1=0.7, p5=0.65, model="actual:free"):
+    return {
+        "answers": {
+            "next_close_higher": {"type": "noul", "noul": p1},
+            "five_day_close_higher": {"type": "noul", "noul": p5},
+        },
+        "model": model,
     }
 
 
@@ -116,8 +128,7 @@ class TestShadow(unittest.TestCase):
             regime = root / "regime.json"
             regime.write_text('{"markets": {"A股": {"regime": "bull"}}}', encoding="utf-8")
             out = root / "decisions.json"
-            result = {"answers": {"next_close_higher": {"type": "noul", "noul": 0.7}},
-                      "model": "actual:free"}
+            result = _decision_result()
             args = argparse.Namespace(signals=str(signals), regime=str(regime), out=str(out),
                                       max_stocks=30)
             with mock.patch.object(ld, "_prepare", return_value=(["key"], "model:free", 30)), \
@@ -133,7 +144,51 @@ class TestShadow(unittest.TestCase):
                                        "indicator": "_decider", "direction": 1, "source": "shadow"})
             payload = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(payload["items"][0]["probability_up"], 0.7)
+            self.assertEqual(payload["items"][0]["horizons"]["h5"]["probability_up"], 0.65)
+            self.assertEqual(payload["items"][0]["target_date_5d"], "2026-12-24")
+            self.assertEqual(payload["experiment"]["horizons"], [1, 5])
+            indicators = [opinion["indicator"] for opinion in append.call_args.args[0]]
+            arm = payload["items"][0]["experiment_arm"]
+            self.assertEqual(indicators, [
+                "_decider", f"_decider_{arm}", "_decider_5d", f"_decider_{arm}_5d",
+            ])
             self.assertEqual(payload["items"][0]["model"], "actual:free")
+
+    def test_stock_state_carries_risk_evidence_without_published_direction(self):
+        row = _signal("0100.HK")
+        row.update({
+            "technical_groups": [
+                {"key": "trend", "direction": "UP", "bullish_count": 4},
+                {"key": "momentum", "direction": "DOWN", "bearish_count": 4},
+            ],
+            "risk_flags": [{
+                "key": "bearish_engulfing", "label": "高位看跌吞没",
+                "category": "price_pattern", "date": "2026-12-28",
+                "age_sessions": 1, "status": "confirmed_close",
+                "detail": "不传给模型的长描述",
+            }],
+            "atr_pct": 0.128, "risk_data_basis": "completed_bars",
+        })
+        state = ld.stock_state(row, {})
+        self.assertNotIn("direction", state)
+        self.assertEqual(state["technical_groups"], [
+            {"key": "trend", "direction": "UP"},
+            {"key": "momentum", "direction": "DOWN"},
+        ])
+        self.assertEqual(state["risk_flags"][0]["key"], "bearish_engulfing")
+        self.assertNotIn("detail", state["risk_flags"][0])
+        self.assertEqual(state["atr_pct"], 0.128)
+        self.assertIn("high_volatility itself is non-directional",
+                      ld.SHADOW_QUESTIONS["next_close_higher"]["instructions"])
+        control = ld.experimental_state(row, {}, "control")
+        for key in ("technical_groups", "risk_flags", "atr_pct", "risk_data_basis"):
+            self.assertNotIn(key, control)
+        enhanced = ld.experimental_state(row, {}, "risk")
+        self.assertIn("risk_flags", enhanced)
+        self.assertEqual(ld.risk_bucket(row), "reversal_high_vol")
+        self.assertNotIn("experiment_arm", enhanced)
+        self.assertEqual(ld.experiment_arm("2026-12-17", "0100.HK"),
+                         ld.experiment_arm("2026-12-17", "0100.HK"))
 
     def test_no_key_exits_zero_without_writing(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -166,7 +221,8 @@ class TestProviderChain(unittest.TestCase):
 
     def test_answers_rebuilt_and_validated(self):
         with mock.patch.object(ld.llm_providers, "chat",
-                               return_value=('{"next_close_higher": 0.7}', self.PRIMARY)) as chat:
+                               return_value=('{"next_close_higher": 0.7, "five_day_close_higher": 0.65}',
+                                             self.PRIMARY)) as chat:
             result = ld._chain_ask({"code": "X"}, ld.SHADOW_QUESTIONS)
         self.assertEqual(result["model"], self.PRIMARY)
         self.assertEqual(result["answers"]["next_close_higher"]["noul"], 0.7)
@@ -185,8 +241,7 @@ class TestProviderChain(unittest.TestCase):
                 ld._chain_ask({}, ld.NEWS_QUESTIONS)
 
     def test_chain_is_primary_even_when_openrouter_has_a_model(self):
-        result = {"answers": {"next_close_higher": {"type": "noul", "noul": 0.7}},
-                  "model": self.PRIMARY}
+        result = _decision_result(model=self.PRIMARY)
         with tempfile.TemporaryDirectory() as tmp:
             args = self._args(Path(tmp))
             with mock.patch.object(ld, "_prepare", return_value=(["key"], "model:free", 30)), \
@@ -204,8 +259,7 @@ class TestProviderChain(unittest.TestCase):
         self.assertEqual(payload["items"][0]["probability_up"], 0.7)
 
     def test_openrouter_is_the_backup_when_the_chain_fails(self):
-        result = {"answers": {"next_close_higher": {"type": "noul", "noul": 0.4}},
-                  "model": "actual:free"}
+        result = _decision_result(p1=0.4, p5=0.45)
         with tempfile.TemporaryDirectory() as tmp:
             args = self._args(Path(tmp))
             with mock.patch.object(ld, "_prepare", return_value=(["key"], "model:free", 30)), \
@@ -228,6 +282,44 @@ class TestProviderChain(unittest.TestCase):
             out = ld.ask_any("model:free", ["key"], {"code": "X"}, ld.SHADOW_QUESTIONS)
         openrouter.assert_called_once()
         self.assertEqual(out["model"], "actual:free")
+
+
+class TestProbabilityQuality(unittest.TestCase):
+    def test_forward_brier_by_horizon_and_experiment_arm(self):
+        dates = pd.bdate_range("2026-12-01", periods=10)
+        closes = {
+            "UP": pd.Series(range(10, 20), index=dates, dtype=float),
+            "DOWN": pd.Series(range(20, 10, -1), index=dates, dtype=float),
+        }
+        payload = {"items": [
+            {"code": "UP", "prediction_date": "2026-12-01", "experiment_arm": "risk",
+             "risk_bucket": "reversal_high_vol",
+             "horizons": {"h1": {"probability_up": 0.8}, "h5": {"probability_up": 0.7}}},
+            {"code": "DOWN", "prediction_date": "2026-12-01", "experiment_arm": "control",
+             "risk_bucket": "normal",
+             "horizons": {"h1": {"probability_up": 0.7}, "h5": {"probability_up": 0.6}}},
+        ]}
+        quality = ld.probability_quality([payload], closes, min_samples=1, min_sessions=1)
+        self.assertEqual(quality["overall"]["h1"]["n"], 2)
+        self.assertEqual(quality["risk"]["h5"]["n"], 1)
+        self.assertEqual(quality["reversal_high_vol"]["h1"]["n"], 1)
+        self.assertEqual(quality["normal"]["h5"]["n"], 1)
+        self.assertAlmostEqual(quality["risk"]["h1"]["brier"], 0.04)
+        self.assertGreater(quality["control"]["h1"]["brier"], 0.4)
+        self.assertTrue(quality["overall"]["h1"]["calibration"])
+        self.assertEqual(quality["overall"]["h1"]["abstention"][0]["threshold"], 0.1)
+        gated = ld.probability_quality([payload], closes)
+        self.assertEqual(gated["overall"]["h1"]["n"], 2)
+        self.assertIsNone(gated["overall"]["h1"]["brier"])
+    def test_neutral_probability_does_not_count_as_down_hit(self):
+        dates = pd.bdate_range("2026-12-01", periods=7)
+        payload = {"items": [{"code": "UP", "prediction_date": "2026-12-01",
+                              "experiment_arm": "risk", "probability_up": 0.5}]}
+        quality = ld.probability_quality(
+            [payload], {"UP": pd.Series(range(10, 17), index=dates, dtype=float)},
+            min_samples=1, min_sessions=1,
+        )
+        self.assertEqual(quality["overall"]["h1"]["direction_hit_rate"], 0.0)
 
 
 class TestNews(unittest.TestCase):

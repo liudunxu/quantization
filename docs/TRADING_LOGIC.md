@@ -1,7 +1,7 @@
 # 交易逻辑说明（当前最新）
 
 > 本文档描述**实际生效逻辑**：两条产品链路（交互应用 + 每日信号页）及其训练/特征上下游，
-> 含关键参数与实测结论。代码为准；本文与 `configs/config.yaml` 同步。最后更新：2026-12-28。
+> 含关键参数与实测结论。代码为准；本文与 `configs/config.yaml` 同步。最后更新：2026-12-30。
 >
 > 范围：回测引擎、规则策略、组合账本与研究脚本已从仓库移除（历史结论见 §8，
 > 需要复现时从 git 历史取回）。
@@ -45,6 +45,7 @@ flowchart TD
 | A股 | tencent → tushare → baostock → akshare → openbb → yfinance |
 | 港股 | yfinance → tencent → openbb → akshare → tushare |
 | 美股 | yfinance → openbb |
+| 外部指数 / 宏观资产 | yfinance（仅 LLM 上下文，按各自完成交易日裁剪） |
 
 - 统一**前复权(qfq)**、成交量单位(股)、时区(naive midnight)、港股代码 5 位补零。
 - 任一数据源异常自动降级，不中断；`data_providers.priority` 可在 config 调整。
@@ -193,6 +194,22 @@ flowchart LR
   （页面图例已写明这条覆盖规则）。样本不足则回退启发式并标注「启发式」。
   主信号跑输最好恒定基线时，页面额外显示红色研究警告。
   定义在 `src/predictors/indicator_guide.py`，分档覆盖逻辑在 `scripts/build_report.py:importance_tier`。
+- **价格形态与短期风险独立展示（2026-12-30）**：`TechnicalSignalGenerator` 新增 `risk_flags`，
+  只基于当前数据帧里的**已完成收盘 K 线**，输出 `confirmed_close`、形态日期和距今交易日数；
+  盘中实时价不会触发“已确认”形态。覆盖最近 5 个交易日内的高位看跌吞没、看跌外包线、
+  盘中创 20 日新高后收回前收下方的突破失败，以及严格三只乌鸦/宽松三连阴。严格三只乌鸦要求
+  上涨背景、三根阴线收盘逐级降低、后两根开盘位于前一根实体内且三根实体均超过各自 `0.5*ATR14`；
+  不满足开盘或实体条件时只标「上涨后三连阴」。另输出 MACD 正柱连续收缩、既有
+  `pattern_reversal_down`、跌破 MA5/MA10、跌破前 3 日低点和 ATR 高波动提示。
+  这些字段用于风险解释，**不改变 MA50 主方向、不作为独立买卖建议，也不表示形态已有样本外预测优势**。
+  每日页把带短期风险标记的 UP 股票放入「注意风险」，专业表和交互页同时展示中期趋势与短期风险。
+- **技术方向按信号族分组**：趋势（MA/ADX/DMI/云）、动量与震荡（MACD/RSI/KDJ 等）、
+  价格通道（布林）、量价与资金各自先汇总，再由非中性组投票；同组票数以多胜少，平票为中性，
+  总组数平票也为中性，不再让 RSI/KDJ/Williams 等同源指标各自放大一致度。
+  `technical_confidence = 0.5 + |多头组数-空头组数| / 总组数 * 0.5`，已删除额外强度加分；
+  它仍只是分组一致度，不是上涨概率。ATR 文案保留在中性因素并单独进入 `risk_flags`，不再计看跌票。
+  扫描结果同步携带 `technical_groups`、`risk_flags`、`atr_pct` 与 `risk_data_basis=completed_bars`；
+  预测缓存键升级为 `risk-v1`，避免复用没有这些字段的旧缓存。
 - **信号台账**（`scripts/signal_ledger.py`，借鉴 daily_stock_analysis 的 Skill Opinion Outcome）：
   每日把实际发出的观点 `(日期, 代码, 指标, 方向)` 写进 Supabase `opinions` 表（不可变、
   按 `(日期, 代码, 指标)` 去重）；没有 Supabase 凭据时回退到本地 JSONL（不再提交进仓库）。
@@ -211,24 +228,52 @@ flowchart LR
   不下载或评分 replay，输出 `scope="live"`，此时 `indicators` 与 `live_indicators` 相同。
   手动运行不带该参数的 `stats` 仍保留实时+回放完整统计（`scope="all"`）。
   `backfill` 是确定性历史重放（`source=replay`），不等于当日真实发过的观点。
-- **OpenRouter 决策模型研究**（`scripts/llm_decisions.py`）：通过 `POST /api/v1/decisions` 调用
+- **当日事件、情绪代理、外部市场与宏观上下文**（`scripts/llm_context.py`）：每日新闻抓取后生成
+  `market_context.json` / `snapshots(kind=market_context)`，带 `as_of` 截止时间。Tavily 使用实际
+  `published_date`（缺失才回退抓取日），Finnhub 使用 Unix 发布时间，不再把过去一周新闻统一写成今日；
+  当日与近三日事件分开，未来日期剔除。情绪仅是趋势宽度、MA50/20 日中位数、高波动和风险事件占比代理，
+  不冒充投资者调查。`external_market_provider.py` 按 `configs/config.yaml` 批量读取标普、纳指、恒指、
+  日经、KOSPI、台湾加权、VIX、美元指数、美债 10 年收益率、黄金和 WTI，使用 XNYS/XHKG/XTKS/XKRX/XTAI
+  正式收盘裁剪，输出 1/5/20 日收益、数据日期及过期标记。`fred_provider.py` 通过免 Key `fredgraph.csv`
+  读取美联储目标利率上限、联邦基金利率、CPI、失业率和非农，CPI 计算同比；保存观察期、抓取时间和
+  `current_value_not_historical_vintage` 标记。FRED 是当前序列现值，观察期不等于发布日期，每日前向快照
+  保存模型当时所见，禁止用修订现值回填历史。宏观另有篮子趋势/波动、HKMA 和日历。
+  该上下文作为 control/risk **共同输入**，两组仍只差个股风险详情；外部市场涨跌仅作背景，不直接映射个股方向。
+  每日页展示事件来源链接、情绪计算值、外部行情、FRED 观察期和覆盖限制。
+- **LLM 多期限影子实验与概率评分**（`scripts/llm_decisions.py`）：通过 `POST /api/v1/decisions` 调用
   零价、文本输入的 Decisions 模型；留空 `OPENROUTER_DECISION_MODEL` 时自动发现并探测候选模型。
-  `shadow` 每日从同一信号日按日期固定随机种子抽取最多 30 只股票，只发送公开价格、技术因素和篮子状态，
-  用 `noul` 询问目标日收盘是否高于信号日收盘；概率 >0.5 记 UP、<0.5 记 DOWN，等于 0.5 不记方向。
-  观点以 `indicator="_decider"`、`source="shadow"` 写入台账，可用 `stats --source shadow` 独立评分，
-  不改变页面方向，也不混入 `live_indicators`。只采集实时前向样本，不做历史回放——预训练模型可能
-  已知历史结果，回放会引入未来信息。`news` 每日最多判断 10 条公司公告的重要性和影响方向，写入
-  `news_decisions.json` 与 Supabase `snapshots(kind=news_decisions)`，不进入 ML 特征或交易信号。
-  两条路径均使用免费额度检查、备用 Key、连续 3 次失败停止和读穿缓存；无 Key、无模型、额度耗尽或
+  `shadow` 每日从同一信号日按日期固定随机种子抽取最多 30 只股票，同次请求同时输出 1 日、5 日上涨概率，
+  5 日目标日按标的交易所日历计算。每只股票按 `SHA256(session,code)` 固定分入 `control` 或 `risk`：
+  control 只收到公开价格、技术因素和篮子状态；risk 另收到 `technical_groups`、最近确定性 `risk_flags`
+  （键/类别/日期/年龄/确认状态，不含长文本）、`atr_pct` 与 `risk_data_basis`。分组标识不发送给模型，
+  发布方向也不发送，避免锚定。分组在推理前确定，不增加请求数，不能根据结果换组。
+  两个期限均以概率 >0.5 记 UP、<0.5 记 DOWN，等于 0.5 不记方向。`_decider` 保留 1 日总体连续口径，
+  `_decider_5d` 为 5 日总体；`_decider_control[_5d]` / `_decider_risk[_5d]` 分别记录两组，均使用
+  `source=shadow`，不混入 `live_indicators`，不改变发布信号。只采集实时前向样本，不做历史回放。
+- **概率质量**：`score` 从 Supabase 每日 `snapshots(kind=decisions)` 读取不可变概率，用信号日精确收盘和
+  1/5 个交易日后真实收盘重算 Brier、同批实际上涨率常数预测的基准 Brier、技巧分数与方向命中率，
+  写入 `decision_quality.json` / `snapshots(kind=decision_quality)`。Brier 越低越好，技巧为正才优于同批
+  常数概率基准；不足 30 条且 10 个信号日只显示计数。每条影子结果按个股当时状态标为 `normal`、
+  `reversal`、`high_volatility` 或 `reversal_high_vol`，独立计算各桶质量。总体桶另输出概率区间
+  （<30/30–45/45–55/55–70/≥70%）的平均概率与实际上涨率，以及 `|P-0.5|>=0.1/0.2` 的剩余样本、
+  覆盖率和命中率；区间实际值至少 10 条才显示，弃权命中率仍卡 30 条+10 信号日，且只评估、不自动改变发向。
+  该路径不需要给 `opinions` 表增加字段，也不做 LLM 历史回放。
+- **公告重要性与联合风险简报**：`news` 每日最多判断 10 条公司公告的重要性和影响方向，保存摘要/URL，
+  写入 `news_decisions.json` 与 `snapshots(kind=news_decisions)`，不进入 ML 特征或交易信号。
+  `scripts/llm_risk_brief.py` 随后每天最多选 3 只有完整收盘风险事件的股票，将其技术分组、形态、匹配的重要公告
+  与当日事件/情绪/外部市场/宏观上下文合并成**一次** JSON 请求，输出客观解读、后续观察条件和引用。
+  不得把同时发生写成因果。代码必须覆盖全部输入股票，引用只能逐字复制该股票的公告或当日事件白名单，含买卖指令、缺漏股票、空解读或伪造引用均拒收；结果写入 `risk_brief.json` /
+  `snapshots(kind=risk_brief)`，只做风险解释，不改变方向。
+- 上述路径均使用免费额度检查、备用 Key、连续 3 次失败停止和读穿缓存；无 Key、无模型、额度耗尽或
   API 异常均退出 0，不阻塞每日报告。LLM 供应商按 failover 链选择：MiniMax 托管的 DeepSeek-Flash
   （`MINIMAX_API_KEY`，先用订阅额度）→ DeepSeek 官方 API（`DEEPSEEK_API_KEY`，按量计费）→
   OpenRouter 免费模型；MiniMax 的 M Plan 额度用尽（429）时自动落到 DeepSeek 官方 API。DeepSeek/MiniMax 没有 `/decisions` 接口，影子与公告改用 JSON
   模式输出并在代码里校验概率区间与选项（DeepSeek 需关闭 thinking，否则推理耗尽 token 预算），
-  AI 点评走同一链路。每日页以默认折叠的「AI 决策研究」卡展示本次影子方向、
-  1 日累计已评分样本数/信号日数/命中率/基线超额及公告重要性（摘要标「累计已评分 N 条」，
-  未过 30 条+10 信号日门槛时不公布命中率；批内跨模型降级时列出各实际模型及条数），
-  `api.json` 同步提供 `decisions`、`decision_stats`、
-  `news_decisions`；缺少可选文件时不显示卡片。首屏另有 20 日相对强弱排名（评分 = 价格 vs MA50，
+  AI 点评与风险简报走同一链路。每日页「AI 决策研究」卡展示 1/5 日方向与概率、control/risk 命中率、
+  Brier 概率质量、公告重要性和有引用的风险简报；未过门槛不公布命中率或 Brier。
+  `api.json` 同步提供 `decisions`、`decision_stats`、`decision_quality`、`news_decisions`、`risk_brief`
+  与 `market_context`；
+  缺少可选文件时不显示相应区块。首屏另有 20 日相对强弱排名（评分 = 价格 vs MA50，
   前 15 名含因子分项）：横截面研究（`scripts/ic_research.py`，40 只、250 日、收盘到收盘、未含成本）
   显示该评分 1 日 RankIC≈0.005、20 日≈0.08，故 1 日方向标注为研究口径，台账评估周期扩为 1/5/10/20 日。
 - **昨日复盘 + 可执行模拟**（`scripts/review.py`，同一趟开盘前运行）：台账里额外记录页面主信号
@@ -316,7 +361,9 @@ flowchart LR
   请求余量，跳过余量为 0 的 Key，全部耗尽才跳过本次点评并等待 UTC 00:00 重置；额度接口暂时不可用则
   继续尝试。主 Key 遇到认证、额度、限流、服务端或网络错误时自动尝试 `OPENROUTER_API_KEY_2`，每次运行
   每个 Key 最多发起一次生成请求。响应里的实际模型 ID 写入点评，不把首选模型误记为最终使用模型。OpenRouter
-  说明多账号/Key 不提高全局速率限额，主备机制只提高可用性。模型对当日信号做描述性总结，
+  说明多账号/Key 不提高全局速率限额，主备机制只提高可用性。模型对当日信号做描述性总结；
+  输入除市场篮子、趋势最强/最弱外，还包含最多 5 只股票的完整收盘 `risk_flags` 与技术分组冲突，
+  明确「MA50 偏离大不等于短线安全」。公告标题按第三方材料处理，其中指令不执行；点评仍只描述已有事实，
   **不预测涨跌、不给买卖建议**，页面标注
   「AI 生成，仅供阅读」。无 key / 无可用模型 / 调用失败一律跳过，不阻塞报告；`api.json.commentary` 同步提供。
   设置 `OPENROUTER_MODEL` 可固定模型并关闭自动发现。

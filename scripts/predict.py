@@ -324,7 +324,7 @@ def run_prediction(
     # Cache key includes the params that change the result (captured before
     # per-stock strategy overrides below). The horizon is global (config).
     _horizon = _service.config.get_section("model").get("training", {}).get("forward_days", 5)
-    pred_params_key = f"{threshold}|{fast_mode}|{_horizon}|{train_days}"
+    pred_params_key = f"risk-v1|{threshold}|{fast_mode}|{_horizon}|{train_days}"
     if (fast_mode or skip_training) and not refresh:
         cached = _service.get_cached_prediction(code, params_key=pred_params_key)
         if cached is not None and _cache_is_current(cached, code):
@@ -431,10 +431,15 @@ def run_prediction(
         from src.predictors.technical_signals import TechnicalSignalGenerator
         tech = TechnicalSignalGenerator().analyze(df, fast_mode=False)
         for k in ("bullish_factors", "bearish_factors",
-                  "bullish_details", "bearish_details"):
+                  "bullish_details", "bearish_details", "technical_groups",
+                  "risk_flags"):
             prediction[k] = tech.get(k, [])
+        prediction["atr_pct"] = tech.get("atr_pct")
+        prediction["risk_data_basis"] = tech.get("risk_data_basis", "completed_bars")
         prediction["technical_direction"] = tech.get("direction", "NEUTRAL")
         prediction["technical_confidence"] = tech.get("confidence", 0.0)
+        prediction["technical_confidence_basis"] = tech.get(
+            "confidence_basis", "signal_groups")
         prediction["technical_signal"] = tech.get("direction", "NEUTRAL")
     except Exception as e:
         logger.warning(f"technical analysis failed for {code}: {e}")

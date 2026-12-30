@@ -78,6 +78,11 @@ class TestNewsIngest(unittest.TestCase):
         self.assertEqual(body["topic"], "news")
         self.assertEqual(body["time_range"], "week")
 
+    def test_external_news_uses_actual_published_date_when_available(self):
+        self.assertEqual(news_ingest._published_day("2026-12-29T15:30:00", "2026-12-30"),
+                         "2026-12-29")
+        self.assertEqual(news_ingest._published_day(None, "2026-12-30"), "2026-12-30")
+
     def test_watchlist_excludes_indices_and_etfs(self):
         codes = news_ingest._company_codes()
         self.assertIn("600036.SH", codes)

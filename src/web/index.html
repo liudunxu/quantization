@@ -322,6 +322,12 @@ function renderResult(r) {
   const IMP = {3: "高", 2: "中", 1: "低"};
   const factors = (list, det) => ((det && det.length) ? det : (list || []).map(t => ({text: t})))
     .slice(0, 6).map(f => `<li>${f.importance ? `<span class="imp imp${f.importance}">${IMP[f.importance]}</span>` : ""}${f.text}${f.why ? `<div class="why">${f.why}</div>` : ""}</li>`).join("");
+  const risks = r.risk_flags || [];
+  const riskHtml = risks.length ? `<div style="margin:12px 0;padding:10px 12px;border-left:3px solid var(--up);background:rgba(239,68,68,.06)">
+    <div class="section-title" style="margin-top:0">短期风险（完整收盘K线，不改MA50主方向）</div>
+    <ul class="factors bear">${risks.map(f => `<li><b>${f.label}</b> <span class="why">${f.date || ""}${f.age_sessions ? ` · ${f.age_sessions}个交易日前` : ""}</span><div class="why">${f.detail || ""}</div></li>`).join("")}</ul>
+  </div>` : "";
+  const groupText = (r.technical_groups || []).map(g => `${g.label}${dirText(g.direction)}`).join(" · ");
   $("#result").innerHTML = `
     <div class="card">
       <div class="row" style="justify-content:space-between">
@@ -351,10 +357,12 @@ function renderResult(r) {
         <div class="kv"><div class="k">价格 vs MA50</div><div class="v ${dirClass((r.trend_ma50||"").toUpperCase())}">${r.trend_ma50 ? (r.trend_ma50==="up"?"站上 ↑":"跌破 ↓") : "-"}${r.trend_gap!=null?` (${(r.trend_gap*100).toFixed(1)}%)`:""}</div></div>
         <div class="kv"><div class="k">20日动量</div><div class="v ${dirClass((r.momentum_20d_dir||"").toUpperCase())}">${r.momentum_20d!=null?(r.momentum_20d*100).toFixed(1)+"%":"-"}</div></div>
       </div>
+      ${riskHtml}
       <div class="grid">
-        <div class="kv"><div class="k">技术面（指标多数票，仅参考）</div><div class="v ${dirClass(r.technical_direction)}">${dirText(r.technical_direction)}</div></div>
-        <div class="kv"><div class="k">技术面一致度</div><div class="v">${fmtPct(r.technical_confidence)}</div></div>
+        <div class="kv"><div class="k">技术面（分组投票，仅参考）</div><div class="v ${dirClass(r.technical_direction)}">${dirText(r.technical_direction)}</div></div>
+        <div class="kv"><div class="k">技术分组一致度</div><div class="v">${fmtPct(r.technical_confidence)}</div></div>
       </div>
+      ${groupText ? `<div class="why" style="margin:6px 0 0">${groupText}</div>` : ""}
       <div class="grid">
         <div><div class="section-title">看涨因素</div><ul class="factors bull">${factors(r.bullish_factors, r.bullish_details) || "<li>无</li>"}</ul></div>
         <div><div class="section-title">看跌因素</div><ul class="factors bear">${factors(r.bearish_factors, r.bearish_details) || "<li>无</li>"}</ul></div>

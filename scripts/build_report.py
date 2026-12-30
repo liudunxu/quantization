@@ -161,7 +161,7 @@ TEMPLATE = """<!DOCTYPE html>
   const table = document.getElementById('signals');
   if (!table) return;
   const ths = table.querySelectorAll('th[data-i]');
-  let sortI = 3, desc = true;  // 默认: 趋势MA50强度降序（实测比ML更准）
+  let sortI = 3, desc = true;  // 默认: MA50乖离降序（专业研究视图）
   function apply() {{
     const tbody = table.tBodies[0];
     const rows = Array.from(tbody.rows);
@@ -683,6 +683,120 @@ def review_card(payload):
     )
 
 
+def market_context_card(context):
+    if not context:
+        return ""
+    sections = [f"<div class='legend'>数据截止 {html.escape(str(context.get('as_of') or '-'))}；"
+                "事件只代表已抓取材料，情绪为价格/风险代理，宏观附数据日期与覆盖范围。</div>"]
+    events = context.get("same_day_events") or []
+    if events:
+        body = []
+        for event in events[:10]:
+            title = html.escape(str(event.get("title") or ""))
+            url = str(event.get("url") or "")
+            if url.startswith(("https://", "http://")):
+                title = f"<a href='{html.escape(url)}' target='_blank' rel='noopener noreferrer'>{title}</a>"
+            body.append(
+                f"<tr><td>{html.escape(str(event.get('date') or '-'))}</td>"
+                f"<td>{html.escape(str(event.get('code') or '-'))}</td>"
+                f"<td>{html.escape(str(event.get('source') or '-'))}</td><td>{title}</td></tr>"
+            )
+        sections.append(
+            "<div class='section-title'>当日事件</div><table><thead><tr><th>日期</th><th>代码</th>"
+            f"<th>来源</th><th>标题</th></tr></thead><tbody>{''.join(body)}</tbody></table>"
+        )
+    else:
+        recent = context.get("recent_events") or []
+        latest = max((str(event.get("date") or "") for event in recent), default="")
+        sections.append("<div class='legend'>本次抓取没有当日事件"
+                        + (f"；最近已抓取材料日期为 {html.escape(latest)}。" if latest else "。") + "</div>")
+    sentiment = context.get("sentiment_proxies") or {}
+    if sentiment:
+        body = []
+        for market, values in sentiment.items():
+            def pct(key):
+                value = values.get(key)
+                return f"{value:.1%}" if value is not None else "-"
+            body.append(
+                f"<tr><td>{html.escape(market)}</td><td>{html.escape(str(values.get('proxy_label') or '-'))}</td>"
+                f"<td>{pct('trend_breadth_up')}</td><td>{pct('median_ma50_gap')}</td>"
+                f"<td>{pct('median_momentum_20d')}</td><td>{pct('risk_event_share')}</td>"
+                f"<td>{pct('high_volatility_share')}</td></tr>"
+            )
+        sections.append(
+            "<div class='section-title'>市场情绪代理</div><table><thead><tr><th>市场</th><th>状态</th>"
+            "<th>趋势宽度</th><th>MA50中位偏离</th><th>20日中位动量</th><th>风险事件占比</th><th>高波动占比</th>"
+            f"</tr></thead><tbody>{''.join(body)}</tbody></table>"
+            f"<div class='legend'>{html.escape(str(context.get('sentiment_method') or ''))}</div>"
+        )
+    macro = context.get("macro") or {}
+    external = context.get("external_markets") or []
+    if external:
+        body = []
+        for values in external:
+            def ret(key):
+                value = values.get(key)
+                return f"{value:+.1%}" if value is not None else "-"
+            stale = "（过期）" if values.get("stale") else ""
+            body.append(
+                f"<tr><td>{html.escape(str(values.get('name') or values.get('symbol') or '-'))}</td>"
+                f"<td>{html.escape(str(values.get('market') or '-'))}</td>"
+                f"<td>{html.escape(str(values.get('data_date') or '-'))}{stale}</td>"
+                f"<td>{values.get('close') if values.get('close') is not None else '-'}</td>"
+                f"<td>{ret('return_1d')}</td><td>{ret('return_5d')}</td><td>{ret('return_20d')}</td></tr>"
+            )
+        sections.append(
+            "<div class='section-title'>外部市场与宏观资产（最近完成交易日）</div>"
+            "<table><thead><tr><th>市场/资产</th><th>地区</th><th>数据日</th><th>收盘</th>"
+            f"<th>1日</th><th>5日</th><th>20日</th></tr></thead><tbody>{''.join(body)}</tbody></table>"
+        )
+    markets = macro.get("markets") or {}
+    if markets:
+        parts = []
+        for market, values in markets.items():
+            text = f"<b>{html.escape(market)}</b> {html.escape(str(values.get('regime') or '-'))}"
+            if values.get("vol20") is not None:
+                text += f" · 波动 {values['vol20']:.1%}"
+            if values.get("data_date"):
+                text += f" · {html.escape(str(values['data_date']))}"
+            liquidity = values.get("liquidity") or {}
+            if liquidity.get("hibor_1m") is not None:
+                text += (f" · 1月HIBOR {liquidity['hibor_1m']:.2f}%"
+                         f"（{html.escape(str(liquidity.get('data_date') or '-'))}）")
+            parts.append(f"<li>{text}</li>")
+        sections.append("<div class='section-title'>宏观与流动性</div><ul>"
+                        + "".join(parts) + "</ul>")
+    coverage = (macro.get("coverage") or {}).get("note")
+    official = macro.get("official_indicators") or []
+    if official:
+        body = []
+        for values in official:
+            change = values.get("yoy_pct") if values.get("yoy_pct") is not None else values.get("change")
+            change_text = ""
+            if change is not None:
+                change_text = (f"同比 {change:.2f}%" if values.get("yoy_pct") is not None
+                               else f"较上期 {change:+.3f}")
+            name = html.escape(str(values.get("name") or values.get("series_id") or "-"))
+            url = str(values.get("source_url") or "")
+            if url.startswith("https://"):
+                name = f"<a href='{html.escape(url)}' target='_blank' rel='noopener noreferrer'>{name}</a>"
+            body.append(
+                f"<tr><td>{name}</td><td>{html.escape(str(values.get('observation_date') or '-'))}</td>"
+                f"<td>{values.get('value')} {html.escape(str(values.get('unit') or ''))}</td>"
+                f"<td>{html.escape(change_text)}</td><td>{html.escape(str(values.get('fetched_at') or '-'))}</td></tr>"
+            )
+        sections.append(
+            "<div class='section-title'>官方宏观指标（FRED现值）</div><table><thead><tr>"
+            "<th>指标</th><th>观察期</th><th>数值</th><th>变化</th><th>抓取时间</th>"
+            f"</tr></thead><tbody>{''.join(body)}</tbody></table>"
+        )
+    if coverage:
+        sections.append(f"<div class='legend'>{html.escape(str(coverage))}</div>")
+    return ("<details class='card' style='margin-bottom:16px'><summary style='font-size:13px;"
+            "color:var(--muted)'>当日事件 · 情绪代理 · 宏观环境</summary>"
+            f"<div style='margin-top:10px'>{''.join(sections)}</div></details>")
+
+
 def commentary_card(c):
     if not c or not c.get("text"):
         return ""
@@ -695,11 +809,42 @@ def commentary_card(c):
     )
 
 
-def decision_research_card(decisions, decision_stats, news_decisions, rows):
+def _item_horizon(item, horizon):
+    values = (item.get("horizons") or {}).get(f"h{horizon}") or {}
+    if horizon == 1 and not values:
+        values = {"probability_up": item.get("probability_up"),
+                  "direction": item.get("direction"),
+                  "target_date": item.get("target_date")}
+    return values
+
+
+def _decision_progress(label, stats, min_samples, min_sessions):
+    scored, sessions = stats.get("n") or 0, stats.get("sessions") or 0
+    text = (f"{label}累计已评分 {scored} 条 / {sessions} 个信号日"
+            f"（公布门槛 {min_samples} 条且 {min_sessions} 个信号日）")
+    if stats.get("hit_rate") is not None:
+        text += f"；命中率 {stats['hit_rate']:.1%}"
+        ci = stats.get("hit_rate_ci95")
+        if ci:
+            text += f"（95%CI {ci[0]:.0%}–{ci[1]:.0%}，按信号日聚类）"
+        if stats.get("edge_vs_best_baseline") is not None:
+            text += f"，相对最好恒定基线 {stats['edge_vs_best_baseline']:+.1%}"
+    else:
+        text += "；样本不足或尚未到期，暂不公布命中率"
+    return text
+
+
+def decision_research_card(decisions, decision_stats, news_decisions, rows,
+                           decision_quality=None, risk_brief=None):
     items = (decisions or {}).get("items") or []
     news_items = (news_decisions or {}).get("items") or []
-    stats = (((decision_stats or {}).get("indicators") or {}).get("_decider") or {}).get("h1") or {}
-    if not items and not news_items and not stats and not decision_stats:
+    brief_items = (risk_brief or {}).get("items") or []
+    indicators = (decision_stats or {}).get("indicators") or {}
+    stats = (indicators.get("_decider") or {}).get("h1") or {}
+    stats5 = (indicators.get("_decider_5d") or {}).get("h5") or {}
+    quality = (decision_quality or {}).get("quality") or {}
+    if (not items and not news_items and not brief_items and not stats and not stats5
+            and not decision_stats and not quality):
         return ""
 
     names = {row.get("stock_code"): row.get("stock_name") for row in rows}
@@ -708,21 +853,12 @@ def decision_research_card(decisions, decision_stats, news_decisions, rows):
     min_samples = (decision_stats or {}).get("min_samples", 30)
     min_sessions = (decision_stats or {}).get("min_sessions", 10)
     if decision_stats is not None:
-        summary.append(f"累计已评分 {scored} 条")
+        summary.append(f"1日 {scored} 条 · 5日 {stats5.get('n') or 0} 条")
     if items or decision_stats:
-        cur_sessions = stats.get("sessions") or 0
-        progress = (f"1 日累计已评分 {scored} 条 / {cur_sessions} 个信号日"
-                    f"（公布门槛 {min_samples} 条且 {min_sessions} 个信号日）")
-        if stats.get("hit_rate") is not None:
-            progress += f"；命中率 {stats['hit_rate']:.1%}"
-            ci = stats.get("hit_rate_ci95")
-            if ci:
-                progress += f"（95%CI {ci[0]:.0%}–{ci[1]:.0%}，按信号日聚类）"
-            if stats.get("edge_vs_best_baseline") is not None:
-                progress += f"，相对最好恒定基线 {stats['edge_vs_best_baseline']:+.1%}"
-        else:
-            progress += "；样本不足或尚未到期，暂不公布命中率"
-        content = [f"<div class='legend'>{html.escape(progress)}</div>"]
+        content = [
+            f"<div class='legend'>{html.escape(_decision_progress('1 日', stats, min_samples, min_sessions))}</div>",
+            f"<div class='legend'>{html.escape(_decision_progress('5 日', stats5, min_samples, min_sessions))}</div>",
+        ]
         if items:
             up = sum(item.get("direction") == "UP" for item in items)
             down = sum(item.get("direction") == "DOWN" for item in items)
@@ -742,24 +878,110 @@ def decision_research_card(decisions, decision_stats, news_decisions, rows):
             model = html.escape(model_label)
             content.append(
                 f"<div class='legend'>模型 {model} · 信号日 {html.escape(str((decisions or {}).get('session') or '-'))}"
-                f"{partial} · UP {up} / DOWN {down}。P(涨) 是模型输出，不是已验证胜率；影子观点不参与主信号。</div>"
+                f"{partial} · 1日 UP {up} / DOWN {down}。P(涨) 是模型输出，不是已验证胜率；"
+                "control 不接收风险详情，risk 接收完整风险上下文；同一股票固定分组，影子观点不参与主信号。</div>"
             )
             body = []
             for item in sorted(items, key=lambda x: x.get("probability_up") or 0, reverse=True):
                 code = str(item.get("code") or "")
                 name = names.get(code) or STOCK_NAMES.get(code) or code
-                direction = item.get("direction") or "NEUTRAL"
+                h1, h5 = _item_horizon(item, 1), _item_horizon(item, 5)
+                d1, d5 = h1.get("direction") or "NEUTRAL", h5.get("direction") or "NEUTRAL"
+                p1, p5 = h1.get("probability_up"), h5.get("probability_up")
+                arm = item.get("experiment_arm") or "legacy"
+                bucket = item.get("risk_bucket") or "legacy"
+                arm_label = f"{arm} / {bucket}"
+                p1_text = f"{p1:.1%}" if p1 is not None else "-"
+                p5_text = f"{p5:.1%}" if p5 is not None else "-"
                 body.append(
                     f"<tr><td>{html.escape(code)}</td><td class='name'>{html.escape(str(name))}</td>"
-                    f"<td class='{html.escape(direction)}'>{html.escape(direction)}</td>"
-                    f"<td>{item['probability_up']:.1%}</td>"
-                    f"<td>{html.escape(str(item.get('target_date') or '-'))}</td></tr>"
+                    f"<td>{html.escape(arm_label)}</td>"
+                    f"<td class='{html.escape(d1)}'>{html.escape(d1)} {p1_text}</td>"
+                    f"<td>{html.escape(str(h1.get('target_date') or '-'))}</td>"
+                    f"<td class='{html.escape(d5)}'>{html.escape(d5)} {p5_text}</td>"
+                    f"<td>{html.escape(str(h5.get('target_date') or '-'))}</td></tr>"
                 )
             content.append(
-                "<table><thead><tr><th>代码</th><th>名称</th><th>影子方向</th><th>P(涨)</th>"
-                f"<th>目标日</th></tr></thead><tbody>{''.join(body)}</tbody></table>"
+                "<table><thead><tr><th>代码</th><th>名称</th><th>实验组</th>"
+                "<th>1日方向 / P(涨)</th><th>1日目标</th><th>5日方向 / P(涨)</th><th>5日目标</th>"
+                f"</tr></thead><tbody>{''.join(body)}</tbody></table>"
+            )
+        arm_rows = []
+        for arm, label in (("control", "对照组"), ("risk", "风险增强组")):
+            for horizon in (1, 5):
+                suffix = "" if horizon == 1 else "_5d"
+                values = ((indicators.get(f"_decider_{arm}{suffix}") or {})
+                          .get(f"h{horizon}") or {})
+                if not values:
+                    continue
+                hit = (f"{values['hit_rate']:.1%}" if values.get("hit_rate") is not None
+                       else "样本不足")
+                edge = (f"{values['edge_vs_best_baseline']:+.1%}"
+                        if values.get("edge_vs_best_baseline") is not None else "-")
+                arm_rows.append(
+                    f"<tr><td>{label}</td><td>{horizon}日</td><td>{values.get('n') or 0}</td>"
+                    f"<td>{values.get('sessions') or 0}</td><td>{hit}</td><td>{edge}</td></tr>"
+                )
+        if arm_rows:
+            content.append(
+                "<div class='legend' style='margin-top:12px'>固定分组消融实验：两组仅风险上下文不同；"
+                "按各组实际发向样本评分，不与总体样本混算。</div>"
+                "<table><thead><tr><th>组别</th><th>期限</th><th>已评分</th><th>信号日</th>"
+                f"<th>命中率</th><th>相对基线</th></tr></thead><tbody>{''.join(arm_rows)}</tbody></table>"
             )
         sections.append("".join(content))
+    if quality:
+        quality_rows = []
+        quality_details = []
+        for group, label in (("overall", "总体"), ("control", "对照组"), ("risk", "风险增强组"),
+                             ("normal", "普通状态"), ("reversal", "反转事件"),
+                             ("high_volatility", "高波动"), ("reversal_high_vol", "反转+高波动")):
+            for horizon in (1, 5):
+                values = (quality.get(group) or {}).get(f"h{horizon}") or {}
+                if not values.get("n"):
+                    continue
+                if values.get("brier") is None:
+                    metric = "样本不足或尚未到期"
+                else:
+                    metric = f"Brier {values['brier']:.3f} / 基准 {values['baseline_brier']:.3f}"
+                    if values.get("brier_skill") is not None:
+                        metric += f" · 技巧 {values['brier_skill']:+.1%}"
+                quality_rows.append(
+                    f"<tr><td>{label}</td><td>{horizon}日</td><td>{values['n']}</td>"
+                    f"<td>{values.get('sessions') or 0}</td><td>{html.escape(metric)}</td></tr>"
+                )
+                if group == "overall" and values.get("calibration"):
+                    bins = []
+                    for item in values["calibration"]:
+                        actual = (f"{item['actual_up_rate']:.1%}"
+                                  if item.get("actual_up_rate") is not None else "n<10")
+                        bins.append(f"<tr><td>{item['bin']}</td><td>{item['n']}</td>"
+                                    f"<td>{item['mean_probability_up']:.1%}</td><td>{actual}</td></tr>")
+                    abstention = []
+                    for item in values.get("abstention") or []:
+                        hit = (f"{item['direction_hit_rate']:.1%}"
+                               if item.get("direction_hit_rate") is not None else "样本不足")
+                        abstention.append(
+                            f"<tr><td>|P−0.5| ≥ {item['threshold']:.1f}</td><td>{item['n']}</td>"
+                            f"<td>{item['coverage']:.1%}</td><td>{hit}</td></tr>"
+                        )
+                    quality_details.append(
+                        f"<div class='legend' style='margin-top:10px'>{horizon}日概率校准与弃权研究"
+                        "（仅评估，不改变发向规则）</div><table><thead><tr><th>概率区间</th><th>样本</th>"
+                        f"<th>平均P</th><th>实际上涨</th></tr></thead><tbody>{''.join(bins)}</tbody></table>"
+                        "<table><thead><tr><th>弃权阈值</th><th>剩余样本</th><th>覆盖率</th><th>命中率</th>"
+                        f"</tr></thead><tbody>{''.join(abstention)}</tbody></table>"
+                    )
+        if quality_rows:
+            summary.append("概率质量")
+            sections.append(
+                "<div class='legend' style='margin-top:14px'>概率质量：Brier 越低越好；"
+                "基准为同批已评分样本的实际上涨率常数预测，技巧为正才优于该基准。"
+                f"门槛同为 {min_samples} 条且 {min_sessions} 个信号日。</div>"
+                "<table><thead><tr><th>组别</th><th>期限</th><th>已评分</th><th>信号日</th>"
+                f"<th>Brier / 基准 / 技巧</th></tr></thead><tbody>{''.join(quality_rows)}</tbody></table>"
+            )
+            sections.extend(quality_details)
     if news_items:
         material = sum(bool(item.get("material")) for item in news_items)
         summary.append(f"公告 {len(news_items)} 条")
@@ -784,6 +1006,29 @@ def decision_research_card(decisions, decision_stats, news_decisions, rows):
             "括号内为模型判断的重要概率，只作事件审计，不进入交易信号。</div>"
             "<table><thead><tr><th>日期</th><th>代码</th><th>来源</th><th>公告</th><th>重要性</th><th>影响</th>"
             f"</tr></thead><tbody>{''.join(body)}</tbody></table>"
+        )
+    if brief_items:
+        summary.append(f"风险简报 {len(brief_items)} 只")
+        cards = []
+        for item in brief_items:
+            code = str(item.get("code") or "")
+            name = names.get(code) or STOCK_NAMES.get(code) or code
+            citations = "".join(
+                f"<li>{html.escape(str(citation))}</li>"
+                for citation in (item.get("citations") or [])
+            )
+            citation_html = (f"<div class='why'><b>材料引用</b><ul>{citations}</ul></div>"
+                             if citations else "<div class='why'>本次没有匹配的重要公告或当日事件引用。</div>")
+            cards.append(
+                f"<div style='margin-top:12px;padding:10px;border:1px solid var(--border);border-radius:8px'>"
+                f"<b>{html.escape(str(name))} <span class='why'>{html.escape(code)}</span></b>"
+                f"<div style='margin-top:6px;line-height:1.7'>{html.escape(str(item.get('analysis') or ''))}</div>"
+                f"<div class='why' style='margin-top:6px'>后续观察：{html.escape(str(item.get('watch') or ''))}</div>"
+                f"{citation_html}</div>"
+            )
+        sections.append(
+            "<div class='legend' style='margin-top:14px'>公告 × 形态风险简报："
+            "LLM只解释给定事实，引用已按公告白名单校验，不进入主信号。</div>" + "".join(cards)
         )
     return (
         "<details class='card' style='margin-bottom:16px'>"
@@ -829,9 +1074,16 @@ FOCUS_TIER_CLASS = {"值得关注": "tier-hot", "可以留意": "tier-warm",
 FOCUS_TIER_ORDER = {"值得关注": 0, "可以留意": 1, "先观望": 2, "注意风险": 3}
 
 
+def _short_term_risks(r):
+    return [f for f in (r.get("risk_flags") or [])
+            if f.get("category") != "volatility"]
+
+
 def _focus_tier(r):
-    """Attention tier from existing trend fields only — never a buy/sell call."""
+    """Attention tier from trend and confirmed-close risk flags, never a trade call."""
     if (r.get("direction") or "").upper() == "DOWN":
+        return "注意风险"
+    if _short_term_risks(r):
         return "注意风险"
     trend = r.get("trend_ma50")
     gap = r.get("trend_gap")
@@ -852,6 +1104,12 @@ def _focus_reason(r):
     if tier == "先观望" or gap is None:
         return "数据不足，暂不判断"
     if tier == "注意风险":
+        risks = _short_term_risks(r)
+        if risks:
+            labels = "、".join(str(f.get("label") or "短期风险") for f in risks[:2])
+            if gap > 0:
+                return f"中期走势仍偏强，但出现{labels}，短线注意风险"
+            return f"出现{labels}，短线注意风险"
         return f"比平均持仓成本低{abs(gap):.0%}，走势偏弱"
     if tier == "值得关注":
         return f"近一个月涨{m20:.0%}，比平均持仓成本高{gap:.0%}，走势偏强"
@@ -919,7 +1177,10 @@ def focus_card(rows, regime, coverage, reference=None, scan_failed=False, stale_
                 watched.append(r)
         watched.sort(key=lambda r: (FOCUS_TIER_ORDER[_focus_tier(r)],
                                     -(r.get("trend_gap") or 0)))
-        risky.sort(key=lambda r: r.get("trend_gap") if r.get("trend_gap") is not None else 999)
+        risky.sort(key=lambda r: (
+            not bool(_short_term_risks(r)),
+            r.get("trend_gap") if r.get("trend_gap") is not None else 999,
+        ))
         items = []
         for r in watched[:5]:
             tier = _focus_tier(r)
@@ -934,9 +1195,12 @@ def focus_card(rows, regime, coverage, reference=None, scan_failed=False, stale_
         if risky:
             names = "、".join(
                 html.escape(str(r.get("stock_name") or r.get("stock_code") or ""))
+                + ("（" + html.escape("、".join(
+                    str(f.get("label") or "短期风险") for f in _short_term_risks(r)[:2]
+                )) + "）" if _short_term_risks(r) else "")
                 for r in risky[:3])
             risk_line = (f"<div class='focus-risk'><span class='imp tier-risk'>注意风险</span>"
-                         f"走势偏弱：{names}</div>")
+                         f"走势偏弱或短线风险：{names}</div>")
         if watched:
             label = "相对偏强（仅研究排序）" if all_zero else "最近走势偏强"
             watch_block = (f"<div class='why' style='margin:10px 0 6px'>{label}</div>"
@@ -963,7 +1227,7 @@ def focus_card(rows, regime, coverage, reference=None, scan_failed=False, stale_
 def build(rows, generated, target, regime=None, commentary=None, signal_stats=None,
           review=None, hk_gap=None, etf_volume=None, reference=None, calendar=None,
           decisions=None, decision_stats=None, news_decisions=None, scan_failed=False,
-          fallbacks=None):
+          fallbacks=None, decision_quality=None, risk_brief=None, market_context=None):
     if not rows:
         if scan_failed:
             table = (
@@ -1002,12 +1266,31 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                 factors = ("；".join((r.get("bullish_factors") or [])[:2]) if d == "UP"
                            else "；".join((r.get("bearish_factors") or [])[:2]) if d == "DOWN"
                            else "")
+            risks = r.get("risk_flags") or []
+            if risks:
+                risk_parts = []
+                for flag in risks[:6]:
+                    age = flag.get("age_sessions", 0)
+                    when = str(flag.get("date") or "最近")
+                    if age:
+                        when += f"（{age}个交易日前）"
+                    risk_parts.append(
+                        f"<div class='f'><b>{html.escape(str(flag.get('label') or '风险提示'))}</b>"
+                        f" <span class='why'>{html.escape(when)}</span>"
+                        f"<div class='why'>{html.escape(str(flag.get('detail') or ''))}</div></div>"
+                    )
+                risk_summary = "、".join(
+                    html.escape(str(f.get("label") or "风险提示")) for f in risks[:2]
+                )
+                factors = (f"<details><summary>短期风险：{risk_summary}</summary>"
+                           f"{''.join(risk_parts)}<div class='why'>仅使用已完成收盘K线；"
+                           "形态用于风险解释，不改变MA50主方向。</div></details>" + factors)
             code, name = r.get("stock_code", ""), r.get("stock_name", "")
             rule = r.get("strategy_rule")
             rule_tag = (f"<div style='font-size:11px;color:var(--muted);font-weight:400'>"
                         f"规则 {html.escape(str(rule))}</div>") if rule else ""
-            direction = "看涨" if (r.get("direction") or "").upper() == "UP" else (
-                "看跌" if (r.get("direction") or "").upper() == "DOWN" else "中性")
+            direction = "中期看涨" if (r.get("direction") or "").upper() == "UP" else (
+                "中期看跌" if (r.get("direction") or "").upper() == "DOWN" else "中性")
             # data-source lag: anchor to the freshest bar any source returned
             pd_ = r.get("prediction_date") or ""
             stale = "（滞后）" if reference and pd_ and pd_ < reference else ""
@@ -1041,7 +1324,11 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             "<span class='imp imp1'>低</span>&lt;50%　"
             "（若跑输同期最好恒定方向基线，无论命中率多少一律为低；"
             f"{gate_label}才按实时记录分档，不足则标「启发式」，按 趋势/确认/震荡 分类，仅供参考）</div>"
-            "<div class='legend'>个股方向：统一使用<b>价格 vs 自身 MA50</b>。2026-12-15 全量 walk-forward 显示，"
+            "<div class='legend'>个股主方向：统一使用<b>价格 vs 自身 MA50</b>，表示中期趋势基线。"
+            "短期风险单独列出高位反转形态、MACD红柱收缩、短期均线与支撑变化；"
+            "这些标记只使用已完成收盘K线，不直接改变主方向。ATR只衡量波动风险，不计看跌票；"
+            "技术指标按趋势/动量/通道/量价分组，避免同源指标重复计票。</div>"
+            "<div class='legend'>2026-12-15 全量 walk-forward 显示，"
             "A 股每股历史最佳规则反而低 0.10 个百分点，已改为固定 MA50 基线；当前未证明扣费后具有正收益。"
             "<b>ML 模型已从方向路径移除</b>（实测约 50%，≈抛硬币），信号一致或高置信筛选也未能稳定提高命中率。"
             "请勿把任何「置信度/趋势强度」当作上涨概率。</div>"
@@ -1050,7 +1337,7 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
             f"来自持久化信号台账（{gate_label}才显示命中率，95%CI 按信号日聚类计算；不含交易成本，也不是可执行收益）。"
             "标「滞后」的行数据未更新到最新收盘，其预测日早于基准，不作为当日参考。</div>"
             "<table id='signals'><thead><tr>"
-            "<th data-i='0'>代码</th><th data-i='1'>名称</th><th data-i='2'>方向</th>"
+            "<th data-i='0'>代码</th><th data-i='1'>名称</th><th data-i='2'>MA50方向</th>"
             "<th data-i='3'>趋势方向（vs MA50）</th><th data-i='4'>20日动量</th>"
             "<th>主要因素</th>"
             "</tr></thead><tbody>" + "".join(body) + "</tbody></table>"
@@ -1070,7 +1357,9 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
         )
     decision_note = (_stale_note("decisions", fallbacks)
                      or _stale_note("decision_stats", fallbacks)
-                     or _stale_note("news_decisions", fallbacks))
+                     or _stale_note("news_decisions", fallbacks)
+                     or _stale_note("decision_quality", fallbacks)
+                     or _stale_note("risk_brief", fallbacks))
     return TEMPLATE.format(date=generated[:10], generated=generated,
                            target=target or "-",
                            table=_stale_note("signal_stats", fallbacks) + table,
@@ -1080,9 +1369,12 @@ def build(rows, generated, target, regime=None, commentary=None, signal_stats=No
                                             stale_date=signals_stale),
                            action=action_summary(regime, review, coverage),
                            regime=_stale_note("regime", fallbacks) + regime_card(regime),
-                           commentary=_stale_note("commentary", fallbacks) + commentary_card(commentary),
+                           commentary=_stale_note("commentary", fallbacks)
+                           + _stale_note("market_context", fallbacks)
+                           + market_context_card(market_context) + commentary_card(commentary),
                            decision_research=decision_note + decision_research_card(
-                               decisions, decision_stats, news_decisions, rows),
+                               decisions, decision_stats, news_decisions, rows,
+                               decision_quality, risk_brief),
                            strength=strength_card(rows),
                            review=_stale_note("review", fallbacks) + review_card(review),
                            hk_gap=_stale_note("hk_gap", fallbacks) + hk_gap_card(hk_gap),
@@ -1177,10 +1469,30 @@ def main():
             news_decisions = json.loads(Path(sys.argv[12]).read_text(encoding="utf-8"))
         except Exception as e:
             print(f"warning: could not read news decisions ({e})", file=sys.stderr)
+    decision_quality = None
+    if len(sys.argv) >= 14:
+        try:
+            decision_quality = json.loads(Path(sys.argv[13]).read_text(encoding="utf-8"))
+        except Exception as e:
+            print(f"warning: could not read decision quality ({e})", file=sys.stderr)
+    risk_brief = None
+    if len(sys.argv) >= 15:
+        try:
+            risk_brief = json.loads(Path(sys.argv[14]).read_text(encoding="utf-8"))
+        except Exception as e:
+            print(f"warning: could not read risk brief ({e})", file=sys.stderr)
+    market_context = None
+    if len(sys.argv) >= 16:
+        try:
+            market_context = json.loads(Path(sys.argv[15]).read_text(encoding="utf-8"))
+        except Exception as e:
+            print(f"warning: could not read market context ({e})", file=sys.stderr)
     payloads = {"regime": regime, "commentary": commentary, "signal_stats": signal_stats,
                 "review": review, "hk_gap": hk_gap, "etf_volume": etf_volume,
                 "calendar": calendar, "decisions": decisions,
-                "decision_stats": decision_stats, "news_decisions": news_decisions}
+                "decision_stats": decision_stats, "news_decisions": news_decisions,
+                "decision_quality": decision_quality, "risk_brief": risk_brief,
+                "market_context": market_context}
     for kind in list(payloads):
         if payloads[kind] is None:
             snap = _fallback_snapshot(kind, generated[:10])
@@ -1197,7 +1509,10 @@ def main():
               payloads["decisions"], payloads["decision_stats"],
               payloads["news_decisions"],
               scan_failed=not scan_ok and "signals" not in fallbacks,
-              fallbacks=fallbacks),
+              fallbacks=fallbacks,
+              decision_quality=payloads["decision_quality"],
+              risk_brief=payloads["risk_brief"],
+              market_context=payloads["market_context"]),
         encoding="utf-8"
     )
     share = Path(__file__).parent.parent / "assets" / "share.png"

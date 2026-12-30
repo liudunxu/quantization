@@ -16,9 +16,16 @@
 ## 当前结论
 
 - **ML 已从方向路径移除**：实测对单股方向无优势，且重训成本高。
-- OpenRouter 决策模型只做**影子方向和公告重要性研究**，不参与线上信号；影子样本达标前不宣称准确率提升。
+- OpenRouter 决策模型只做**影子研究**，不参与线上信号：同一请求输出 1 日/5 日概率，按股票固定分为
+  control 与风险增强组，独立记录命中率、基线超额和 Brier；另按反转/高波动分桶，评估概率校准与弃权覆盖率。
+- 公告重要性与技术形态通过每日一次的批量风险简报联动，输出客观观察条件和白名单引用，不改变交易信号。
+- LLM 共享当日上下文：突发事件带来源日期；情绪使用趋势宽度/风险事件占比等代理；外部指数、VIX、美元、
+  美债收益率、黄金和原油按各自最近完成交易日计算；FRED 提供美国利率/CPI/就业现值并标注非历史 vintage。
 - **A 股逐股“7 选 1 最佳规则”已移除**：全量前缀 walk-forward 中，混合规则命中率 50.81%，低于固定 MA50 的 50.91%，方向收益也更低。
 - 单股方向统一为 **价格 vs 自身 MA50**；页面显示真实 MA50 偏离，不把 `confidence` 当上涨概率。
+- 中期趋势与短期风险分开展示：完整收盘 K 线上的看跌吞没、外包线、突破失败、三只乌鸦/三连阴、
+  MACD 红柱收缩和短期支撑变化进入 `risk_flags`；UP 股票出现短期反转标记时进入「注意风险」，
+  形态不直接改变 MA50 主方向。ATR 只提示波动风险，技术指标按趋势/动量/通道/量价分组后投票。
 - 更值得跟踪的是 **宽基 ETF / watchlist 篮子趋势风控**：趋势仓位 + 波动率目标。
   原「A 股 ETF 放量日强制满仓」覆盖已下线（2026-12-28 复核：6 年次日开盘口径下宽基 ETF 规则 Sharpe 从 1.36 降到 0.64），
   放量只作信息提示并附「未采用覆盖」的回溯对照。
@@ -46,12 +53,14 @@
 
 ### 信号与研究
 
-- 单股：统一固定 MA50 基线，附 MA50 偏离、20 日动量、可折叠技术因素。
+- 单股：统一固定 MA50 基线，附 MA50 偏离、20 日动量、分组技术因素和可折叠短期风险标记。
 - 组合：等权篮子 MA50 趋势仓位 + 波动率目标（ETF 放量仅提示、不改仓位）；宽基 ETF 单独列为研究篮子。
 - `execution_research`：次日开盘调仓、按仓位变化扣费、买入持有对比、Sharpe、最大回撤、换仓和前后半段拆分；
   A 股与宽基 ETF 额外附 `spike_overlay_research`（已下线的放量满仓覆盖对照）。
 - 港股 ADR 跳空和日历效应仅作研究展示；跳空不能用于当日建仓。
-- OpenRouter Decisions：每日随机最多 30 只影子方向、最多 10 条公告重要性；独立评分和留存，不改变交易信号。
+- OpenRouter Decisions：每日随机最多 30 只，同次输出 1 日/5 日概率；control/risk 固定分组消融，
+  独立评分命中率与 Brier；最多 10 条公告重要性，另用一次批量请求生成最多 3 只股票的有引用风险简报。
+- AI 市场点评读取趋势、技术分组和最多 5 只股票的短期风险标记；趋势与风险冲突必须同时说明，仍不预测涨跌。
 
 ### 复盘与防过拟合
 
@@ -98,11 +107,19 @@ uv run python scripts/signal_ledger.py record --signals signals.json
 uv run python scripts/signal_ledger.py stats --live-only --out signal_stats.json
 uv run python scripts/signal_ledger.py stats --out signal_stats_full.json
 
-# OpenRouter 决策模型：影子方向 / 公告重要性 / 影子独立评分
+# 当日事件 / 情绪代理 / 外部市场与宏观上下文
+uv run python scripts/llm_context.py --signals signals.json \
+  --regime market_regime.json --news news.json --calendar calendar.json \
+  --out market_context.json
+
+# OpenRouter 决策模型：1/5 日影子概率 / 公告重要性 / 方向与概率评分
 uv run python scripts/llm_decisions.py shadow --signals signals.json \
-  --regime market_regime.json --out decisions.json
+  --regime market_regime.json --context market_context.json --out decisions.json
 uv run python scripts/llm_decisions.py news --out news_decisions.json
+uv run python scripts/llm_risk_brief.py --signals signals.json \
+  --news-decisions news_decisions.json --context market_context.json --out risk_brief.json
 uv run python scripts/signal_ledger.py stats --source shadow --out decision_stats.json
+uv run python scripts/llm_decisions.py score --out decision_quality.json
 
 # 生成静态每日信号页
 uv run python scripts/build_report.py signals.json site/ market_regime.json

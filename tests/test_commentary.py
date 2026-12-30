@@ -199,6 +199,26 @@ class TestCommentaryNonBlocking(unittest.TestCase):
         self.assertIn("HIBOR日变动 +3.2bp", prompt)
         self.assertIn("银行体系总结余 540.6亿港元", prompt)
 
+    def test_prompt_carries_completed_bar_risks_and_group_conflicts(self):
+        row = {
+            "stock_code": "0100.HK", "stock_name": "MiniMax",
+            "trend_gap": 0.368, "momentum_20d": 0.991,
+            "technical_groups": [
+                {"label": "趋势", "direction": "UP"},
+                {"label": "动量/震荡", "direction": "DOWN"},
+            ],
+            "risk_flags": [{
+                "date": "2026-12-28", "label": "高位看跌吞没",
+                "detail": "上涨后阴线实体吞没前一交易日阳线实体",
+                "category": "price_pattern",
+            }],
+        }
+        prompt = llm_commentary.build_prompt([row], {})
+        self.assertIn("高位看跌吞没", prompt)
+        self.assertIn("趋势:UP、动量/震荡:DOWN", prompt)
+        self.assertIn("不代表短线安全", prompt)
+        self.assertIn("确定性标记，不是模型预测", prompt)
+
     def test_api_json_carries_commentary(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)

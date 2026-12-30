@@ -38,6 +38,31 @@ data_providers:
   # API keys come from environment variables directly (e.g. TUSHARE_TOKEN);
   # there is no ${VAR} expansion in config values.
 
+# External completed-session performance for the LLM context layer.
+external_markets:
+  symbols:
+    - {symbol: "^GSPC", name: "标普500", market: "美国", calendar: "XNYS", kind: "index"}
+    - {symbol: "^IXIC", name: "纳斯达克综合", market: "美国", calendar: "XNYS", kind: "index"}
+    - {symbol: "^HSI", name: "恒生指数", market: "香港", calendar: "XHKG", kind: "index"}
+    - {symbol: "^N225", name: "日经225", market: "日本", calendar: "XTKS", kind: "index"}
+    - {symbol: "^KS11", name: "韩国KOSPI", market: "韩国", calendar: "XKRX", kind: "index"}
+    - {symbol: "^TWII", name: "台湾加权", market: "台湾", calendar: "XTAI", kind: "index"}
+    - {symbol: "^VIX", name: "VIX波动率指数", market: "美国", calendar: "XNYS", kind: "volatility"}
+    - {symbol: "DX-Y.NYB", name: "美元指数", market: "全球", calendar: "XNYS", kind: "fx"}
+    - {symbol: "^TNX", name: "美国10年期国债收益率", market: "美国", calendar: "XNYS", kind: "yield"}
+    - {symbol: "GC=F", name: "COMEX黄金", market: "全球", calendar: "XNYS", kind: "commodity"}
+    - {symbol: "CL=F", name: "WTI原油", market: "全球", calendar: "XNYS", kind: "commodity"}
+
+# Current official US macro observations. Forward snapshots preserve what the LLM saw;
+# FRED's current series are not historical release vintages.
+fred_macro:
+  series:
+    - {id: "DFEDTARU", name: "美联储目标利率上限", unit: "%"}
+    - {id: "FEDFUNDS", name: "联邦基金有效利率", unit: "%"}
+    - {id: "CPIAUCSL", name: "美国CPI指数", unit: "1982-1984=100", yoy: true}
+    - {id: "UNRATE", name: "美国失业率", unit: "%"}
+    - {id: "PAYEMS", name: "美国非农就业人数", unit: "千人"}
+
 features:
   technical:
     enabled: true

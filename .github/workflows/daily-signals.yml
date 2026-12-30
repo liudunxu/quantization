@@ -122,7 +122,16 @@ jobs:
       # Every failure path (no key, no free model, API error) is a no-op, so the
       # report is never blocked by it.
       - name: Ingest market news for LLM grounding
-        run: python scripts/news_ingest.py
+        run: python scripts/news_ingest.py --out news.json
+        continue-on-error: true
+      - name: Calendar / key-date context
+        run: python scripts/calendar_signal.py --out calendar.json
+        continue-on-error: true
+      - name: Build event, sentiment-proxy and macro context
+        run: |
+          python scripts/llm_context.py \
+            --signals signals.json --regime market_regime.json \
+            --news news.json --calendar calendar.json --out market_context.json
         continue-on-error: true
       # Optional: an LLM reads the day's signals and writes a short commentary.
       - name: AI market commentary (optional)
@@ -133,7 +142,8 @@ jobs:
           MINIMAX_API_KEY: ${{ secrets.MINIMAX_API_KEY }}
         run: |
           python scripts/llm_commentary.py \
-            --signals signals.json --regime market_regime.json --out commentary.json || true
+            --signals signals.json --regime market_regime.json \
+            --context market_context.json --out commentary.json || true
         continue-on-error: true
       - name: Decision-model research (optional)
         env:
@@ -144,9 +154,14 @@ jobs:
           MINIMAX_API_KEY: ${{ secrets.MINIMAX_API_KEY }}
         run: |
           python scripts/llm_decisions.py shadow \
-            --signals signals.json --regime market_regime.json --out decisions.json
+            --signals signals.json --regime market_regime.json \
+            --context market_context.json --out decisions.json
           python scripts/llm_decisions.py news --out news_decisions.json
+          python scripts/llm_risk_brief.py \
+            --signals signals.json --news-decisions news_decisions.json \
+            --context market_context.json --out risk_brief.json
           python scripts/signal_ledger.py stats --source shadow --out decision_stats.json
+          python scripts/llm_decisions.py score --out decision_quality.json
         continue-on-error: true
       - uses: actions/upload-artifact@v4
         with:
@@ -155,6 +170,9 @@ jobs:
             decisions.json
             news_decisions.json
             decision_stats.json
+            decision_quality.json
+            risk_brief.json
+            market_context.json
           if-no-files-found: ignore
       - name: Signal ledger (record opinions + measured hit rates)
         run: |
@@ -168,9 +186,6 @@ jobs:
       - name: HK open-gap estimate (ADR overnight signal)
         run: python scripts/hk_gap.py --out hk_gap.json
         continue-on-error: true
-      - name: Calendar / key-date signal
-        run: python scripts/calendar_signal.py --out calendar.json
-        continue-on-error: true
       # Backfill any days that a provider failed on, from the trading calendar
       - name: Repair missing bars (gap backfill)
         env:
@@ -178,7 +193,7 @@ jobs:
         run: python scripts/repair_bars.py --days 400 --max-stocks 60
         continue-on-error: true
       - name: Build static report
-        run: python scripts/build_report.py signals.json site/ market_regime.json commentary.json signal_stats.json review.json hk_gap.json etf_volume.json calendar.json decisions.json decision_stats.json news_decisions.json
+        run: python scripts/build_report.py signals.json site/ market_regime.json commentary.json signal_stats.json review.json hk_gap.json etf_volume.json calendar.json decisions.json decision_stats.json news_decisions.json decision_quality.json risk_brief.json market_context.json
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site/

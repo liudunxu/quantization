@@ -72,6 +72,14 @@ def finnhub_news(code, key, days=3):
     )
 
 
+def _published_day(value, fallback):
+    text = str(value or "")
+    try:
+        return datetime.strptime(text[:10], "%Y-%m-%d").strftime("%Y-%m-%d")
+    except ValueError:
+        return fallback
+
+
 def _company_codes():
     path = Path(__file__).parent.parent / "stocks.txt"
     codes = []
@@ -113,7 +121,8 @@ def main():
         for q in ("A股 今日 市场", "港股 今日 市场"):
             try:
                 for r in tavily_news(q, tav, n=4):
-                    rows.append({"date": today, "code": "_market", "title": r.get("title"),
+                    rows.append({"date": _published_day(r.get("published_date"), today),
+                                 "code": "_market", "title": r.get("title"),
                                  "url": r.get("url"), "source": "tavily",
                                  "summary": (r.get("content") or "")[:400]})
             except Exception as e:
@@ -122,7 +131,9 @@ def main():
         for code in ("AAPL",):  # finnhub only covers US tickers; A/HK use Tavily
             try:
                 for r in finnhub_news(code, fin):
-                    rows.append({"date": today, "code": code, "title": r.get("headline"),
+                    published = (datetime.fromtimestamp(r.get("datetime"), cst).strftime("%Y-%m-%d")
+                                 if r.get("datetime") else today)
+                    rows.append({"date": published, "code": code, "title": r.get("headline"),
                                  "url": r.get("url"), "source": "finnhub",
                                  "summary": (r.get("summary") or "")[:400]})
             except Exception as e:

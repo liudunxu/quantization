@@ -3,11 +3,21 @@
 import logging
 from typing import Any, Dict, Tuple
 
+import numpy as np
 import pandas as pd
 
 from .indicator_guide import factor_detail
 
 logger = logging.getLogger(__name__)
+
+SIGNAL_GROUPS = (
+    ("trend", "趋势", {"ma", "adx", "dmi", "ichimoku"}),
+    ("momentum", "动量/震荡", {
+        "rsi", "macd", "momentum", "kdj", "cci", "willr", "rsi_div", "streak",
+    }),
+    ("channel", "价格通道", {"boll"}),
+    ("volume", "量价/资金", {"volume", "mfi", "obv", "vol_price"}),
+)
 
 # (indicator key, check method, passes df, included in fast_mode).
 # Order matters: the report shows the first factors of each list.
@@ -31,6 +41,162 @@ CHECKS = (
     ("obv", "_check_obv", True, False),
     ("streak", "_check_streak", False, False),
 )
+
+
+def _date_at(df: pd.DataFrame, position: int) -> str:
+    value = df["date"].iloc[position] if "date" in df else df.index[position]
+    try:
+        return pd.Timestamp(value).strftime("%Y-%m-%d")
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _risk_flag(key: str, label: str, detail: str, category: str,
+               df: pd.DataFrame, position: int) -> Dict[str, Any]:
+    return {
+        "key": key,
+        "label": label,
+        "detail": detail,
+        "category": category,
+        "date": _date_at(df, position),
+        "age_sessions": len(df) - 1 - position,
+        "status": "confirmed_close",
+    }
+
+
+def detect_price_pattern_risks(df: pd.DataFrame, lookback: int = 5) -> list:
+    """Detect recent completed-bar reversal structures without scoring direction."""
+    required = {"open", "high", "low", "close"}
+    if len(df) < 21 or not required.issubset(df.columns):
+        return []
+    o, h, low, c = (pd.to_numeric(df[k], errors="coerce") for k in
+                    ("open", "high", "low", "close"))
+    ma20 = (pd.to_numeric(df["ma_20"], errors="coerce")
+            if "ma_20" in df else pd.Series(np.nan, index=df.index))
+    atr = (pd.to_numeric(df["atr"], errors="coerce")
+           if "atr" in df else pd.Series(np.nan, index=df.index))
+    latest_by_key = {}
+
+    def add(key, label, detail, position):
+        latest_by_key[key] = _risk_flag(
+            key, label, detail, "price_pattern", df, position,
+        )
+
+    for i in range(max(20, len(df) - lookback), len(df)):
+        if any(pd.isna(v) for v in (o.iloc[i], h.iloc[i], low.iloc[i], c.iloc[i],
+                                    o.iloc[i-1], c.iloc[i-1])):
+            continue
+        previous = i - 1
+        uptrend = bool(c.iloc[previous] > c.iloc[previous-5] and
+                       (pd.isna(ma20.iloc[previous]) or
+                        c.iloc[previous] > ma20.iloc[previous]))
+        if not uptrend:
+            continue
+        candle_range = h.iloc[i] - low.iloc[i]
+        close_position = ((c.iloc[i] - low.iloc[i]) / candle_range
+                          if candle_range > 0 else 0.5)
+        bearish = c.iloc[i] < o.iloc[i]
+        if (bearish and c.iloc[previous] > o.iloc[previous] and
+                o.iloc[i] >= c.iloc[previous] and c.iloc[i] <= o.iloc[previous]):
+            add("bearish_engulfing", "高位看跌吞没",
+                "上涨后阴线实体吞没前一交易日阳线实体，显示短线抛压增强", i)
+        if (bearish and h.iloc[i] > h.iloc[previous] and low.iloc[i] < low.iloc[previous]
+                and c.iloc[i] < c.iloc[previous] and close_position <= 0.35):
+            add("bearish_outside_bar", "高位看跌外包线",
+                "当日高低点覆盖前一交易日全振幅，且收盘靠近低位", i)
+        if (bearish and h.iloc[i] > h.iloc[i-20:i].max() and
+                c.iloc[i] < c.iloc[previous] and close_position <= 0.35):
+            add("failed_breakout", "创新高后回落",
+                "盘中创20日新高后收回前收盘下方，突破未能维持", i)
+
+        if i < 8:
+            continue
+        idx = [i-2, i-1, i]
+        three_bearish = all(c.iloc[j] < o.iloc[j] for j in idx)
+        lower_closes = c.iloc[i] < c.iloc[i-1] < c.iloc[i-2]
+        start = i - 3
+        prior_uptrend = bool(c.iloc[start] > c.iloc[start-5] and
+                             (pd.isna(ma20.iloc[start]) or
+                              c.iloc[start] > ma20.iloc[start]))
+        if not (three_bearish and lower_closes and prior_uptrend):
+            continue
+        bodies = (c - o).abs()
+        long_bodies = all(
+            pd.notna(atr.iloc[j]) and bodies.iloc[j] > 0.5 * atr.iloc[j] for j in idx
+        )
+        opens_inside = all(
+            min(o.iloc[j-1], c.iloc[j-1]) <= o.iloc[j] <= max(o.iloc[j-1], c.iloc[j-1])
+            for j in (i, i-1)
+        )
+        if long_bodies and opens_inside:
+            add("three_black_crows", "三只乌鸦",
+                "上涨后出现三根较长阴线，开盘位置与逐级降低的收盘价均符合严格定义", i)
+        else:
+            add("three_bearish_candles", "上涨后三连阴",
+                "连续三根阴线且收盘逐级降低；开盘位置或实体长度未满足严格三只乌鸦定义", i)
+    return list(latest_by_key.values())
+
+
+def detect_risk_flags(df: pd.DataFrame) -> list:
+    """Explain price, momentum, trend and volatility risks independently of votes."""
+    if df.empty:
+        return []
+    flags = detect_price_pattern_risks(df)
+    latest = df.iloc[-1]
+    i = len(df) - 1
+
+    if len(df) >= 3:
+        hist = pd.to_numeric(df.get("macd_hist"), errors="coerce")
+        macd = pd.to_numeric(df.get("macd"), errors="coerce")
+        signal = pd.to_numeric(df.get("macd_signal"), errors="coerce")
+        if hist is not None and macd is not None and signal is not None:
+            values = hist.iloc[-3:]
+            if (not values.isna().any() and values.iloc[0] > 0 and
+                    values.iloc[0] > values.iloc[1] > values.iloc[2] > 0 and
+                    macd.iloc[-1] > signal.iloc[-1]):
+                flags.append(_risk_flag(
+                    "macd_hist_contraction", "上涨动能减弱",
+                    f"MACD仍为多头，但红柱连续收缩（{values.iloc[0]:.2f}→"
+                    f"{values.iloc[1]:.2f}→{values.iloc[2]:.2f}）",
+                    "momentum", df, i,
+                ))
+
+    if latest.get("pattern_reversal_down", 0) == 1:
+        flags.append(_risk_flag(
+            "pattern_reversal_down", "上涨后反转",
+            "前期涨幅较大，近3个交易日收益已转负", "price_pattern", df, i,
+        ))
+
+    close = latest.get("close")
+    ma5, ma10 = latest.get("ma_5"), latest.get("ma_10")
+    if close is not None and pd.notna(ma5) and close < ma5:
+        if pd.notna(ma10) and close < ma10:
+            detail = f"收盘跌破MA5和MA10（{close:.2f} < {ma5:.2f} / {ma10:.2f}）"
+        else:
+            detail = f"收盘跌破MA5（{close:.2f} < {ma5:.2f}），短期走势转弱"
+        flags.append(_risk_flag(
+            "below_short_ma", "短期均线转弱", detail, "short_trend", df, i,
+        ))
+
+    if len(df) >= 4 and close is not None and latest.get("open") is not None:
+        prior_low = pd.to_numeric(df["low"].iloc[-4:-1], errors="coerce").min()
+        if pd.notna(prior_low) and close < prior_low and close < latest["open"]:
+            flags.append(_risk_flag(
+                "support_break", "跌破短期支撑",
+                f"收盘低于此前3个交易日最低价的最低值 {prior_low:.2f}",
+                "support", df, i,
+            ))
+
+    atr, price = latest.get("atr"), latest.get("close")
+    if atr is not None and price:
+        atr_pct = atr / price
+        if pd.notna(atr_pct) and atr_pct > 0.05:
+            flags.append(_risk_flag(
+                "high_volatility", "高波动风险",
+                f"ATR占股价 {atr_pct:.1%}，只提示风险，不代表看跌方向",
+                "volatility", df, i,
+            ))
+    return flags
 
 
 class TechnicalSignalGenerator:
@@ -64,6 +230,11 @@ class TechnicalSignalGenerator:
                 "neutral_factors": [],
                 "bullish_details": [],
                 "bearish_details": [],
+                "technical_groups": [],
+                "risk_flags": [],
+                "atr_pct": None,
+                "confidence_basis": "signal_groups",
+                "risk_data_basis": "completed_bars",
             }
 
         latest = df.iloc[-1]
@@ -75,14 +246,14 @@ class TechnicalSignalGenerator:
         neutral_factors = []
         bullish_details = []
         bearish_details = []
+        observed = []
 
-        # (indicator key, check method, passes df, included in fast_mode).
-        # Order matters: the report shows the first factors of each list.
         for key, method, needs_df, in_fast in CHECKS:
             if fast_mode and not in_fast:
                 continue
             check = getattr(self, method)
             signal, explanation = check(latest, df) if needs_df else check(latest)
+            observed.append((key, signal))
             if signal == "BULLISH":
                 bullish_factors.append(explanation)
                 bullish_details.append(factor_detail(key, explanation))
@@ -92,45 +263,42 @@ class TechnicalSignalGenerator:
             else:
                 neutral_factors.append(explanation)
 
-        # 综合判断
-        bullish_count = len(bullish_factors)
-        bearish_count = len(bearish_factors)
-        total_signals = bullish_count + bearish_count + len(neutral_factors)
+        observed_by_key = dict(observed)
+        groups = []
+        for group_key, label, keys in SIGNAL_GROUPS:
+            signals = [observed_by_key[key] for key in keys if key in observed_by_key]
+            if not signals:
+                continue
+            group_up = signals.count("BULLISH")
+            group_down = signals.count("BEARISH")
+            group_direction = ("UP" if group_up > group_down else
+                               "DOWN" if group_down > group_up else "NEUTRAL")
+            groups.append({
+                "key": group_key,
+                "label": label,
+                "direction": group_direction,
+                "bullish_count": group_up,
+                "bearish_count": group_down,
+            })
 
-        if bullish_count > bearish_count:
-            direction = "UP"
-            confidence = (
-                0.5 + (bullish_count - bearish_count) / max(total_signals, 1) * 0.5
-            )
-        elif bearish_count > bullish_count:
-            direction = "DOWN"
-            confidence = (
-                0.5 + (bearish_count - bullish_count) / max(total_signals, 1) * 0.5
-            )
-        else:
-            if bullish_factors:
-                direction = "UP"
-                confidence = 0.52
-            elif bearish_factors:
-                direction = "DOWN"
-                confidence = 0.52
-            else:
-                direction = "NEUTRAL"
-                confidence = 0.45
-
-        signal_strength = abs(bullish_count - bearish_count)
-        if signal_strength >= 3:
-            confidence = min(confidence + 0.18, 0.95)
-        elif signal_strength >= 2:
-            confidence = min(confidence + 0.12, 0.90)
-        elif signal_strength >= 1:
-            confidence = min(confidence + 0.06, 0.85)
+        group_up = sum(g["direction"] == "UP" for g in groups)
+        group_down = sum(g["direction"] == "DOWN" for g in groups)
+        direction = ("UP" if group_up > group_down else
+                     "DOWN" if group_down > group_up else "NEUTRAL")
+        confidence = 0.5 + abs(group_up - group_down) / max(len(groups), 1) * 0.5
+        if direction == "NEUTRAL":
+            confidence = 0.5
+        signal_strength = abs(group_up - group_down)
+        atr, price = latest.get("atr"), latest.get("close")
+        atr_pct = (float(atr / price)
+                   if atr is not None and price and pd.notna(atr) else None)
 
         return {
             "direction": direction,
             "confidence": confidence,
-            "bullish_count": bullish_count,
-            "bearish_count": bearish_count,
+            "confidence_basis": "signal_groups",
+            "bullish_count": len(bullish_factors),
+            "bearish_count": len(bearish_factors),
             "neutral_count": len(neutral_factors),
             "bullish_factors": bullish_factors,
             "bearish_factors": bearish_factors,
@@ -138,6 +306,10 @@ class TechnicalSignalGenerator:
             "bullish_details": bullish_details,
             "bearish_details": bearish_details,
             "signal_strength": signal_strength,
+            "technical_groups": groups,
+            "risk_flags": detect_risk_flags(df),
+            "atr_pct": atr_pct,
+            "risk_data_basis": "completed_bars",
         }
 
     def _check_moving_averages(
@@ -227,6 +399,11 @@ class TechnicalSignalGenerator:
                     return "BULLISH", f"MACD柱状图连续放大 (DIF={macd:.4f})"
                 elif hist < 0 and hist < hist_2d < hist_3d:
                     return "BEARISH", f"MACD柱状图连续放大 (DIF={macd:.4f})"
+                elif hist > 0 and hist_3d > hist_2d > hist:
+                    return "BULLISH", (
+                        f"MACD仍为多头，但红柱连续收缩 ({hist_3d:.2f}→"
+                        f"{hist_2d:.2f}→{hist:.2f})"
+                    )
 
         # MACD方向
         if hist is not None:
@@ -342,7 +519,7 @@ class TechnicalSignalGenerator:
         if atr_pct < 2:
             return "NEUTRAL", f"低波动率 (ATR {atr_pct:.1f}%)，等待突破"
         elif atr_pct > 5:
-            return "BEARISH", f"高波动率 (ATR {atr_pct:.1f}%)，风险较高"
+            return "NEUTRAL", f"高波动率 (ATR {atr_pct:.1f}%)，仅提示风险，不计方向票"
 
         return "NEUTRAL", f"波动率正常 (ATR {atr_pct:.1f}%)"
 

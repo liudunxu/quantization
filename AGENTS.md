@@ -37,8 +37,10 @@ supabase/            # Supabase 建表与索引 SQL
 | `scripts/scan.py` | 每日扫描 watchlist |
 | `scripts/build_report.py` | 静态每日信号页（今日关注白话摘要 + 默认折叠专业区） |
 | `scripts/market_regime.py` | 市场状态 + 建议仓位（等权篮子趋势风控） |
-| `scripts/llm_decisions.py` | OpenRouter 决策模型：影子方向台账 + 公告重要性研究 |
-| `scripts/llm_providers.py` | LLM 供应商链：MiniMax 托管 DeepSeek-Flash → DeepSeek 官方 API → OpenRouter（点评与决策研究共用） |
+| `scripts/llm_decisions.py` | 1/5 日双期限影子概率、control/risk 固定分组台账、公告重要性与 Brier 评分 |
+| `scripts/llm_context.py` | 当日事件、情绪代理、外部市场与宏观上下文（带截止时间/数据日期） |
+| `scripts/llm_risk_brief.py` | 每日一次公告 × 技术形态 × 当日上下文联合风险简报（代码/引用校验，不改信号） |
+| `scripts/llm_providers.py` | LLM 供应商链：MiniMax 托管 DeepSeek-Flash → DeepSeek 官方 API → OpenRouter（点评、决策与风险简报共用） |
 | `scripts/ic_research.py` | 横截面 RankIC 研究（评分排序力，只读，不改发布信号） |
 | `scripts/basket_definition_research.py` | 篮子口径稳健性研究（漂移 vs 再平衡等权，只读，不改发布信号） |
 | `scripts/prediction_strategies.py` | 个股/市场预测策略配置 |
@@ -49,6 +51,8 @@ supabase/            # Supabase 建表与索引 SQL
 | `src/data_providers/api_cache.py` | Supabase `api_cache` 读穿缓存（TTL、故障降级、fetch 失败回退过期缓存） |
 | `src/data_providers/cninfo_provider.py` | 免 Key 巨潮 A/H 公司公告（事件审计与点评） |
 | `src/data_providers/hkma_provider.py` | 免 Key HKMA HIBOR / 银行体系流动性（研究上下文） |
+| `src/data_providers/external_market_provider.py` | Yahoo 外部指数/宏观资产行情（各交易所完成交易日裁剪） |
+| `src/data_providers/fred_provider.py` | 免 Key FRED 美国利率/CPI/就业现值（前向快照，非历史 vintage） |
 | `src/utils/cache.py` | 特征缓存（SQLite + 可选 Redis） |
 | `configs/config.yaml` | 全部生效参数 |
 

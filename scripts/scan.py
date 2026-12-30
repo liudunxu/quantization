@@ -170,6 +170,11 @@ def scan_stocks(
                 "trend_ma50": pred.get("trend_ma50", ""),
                 "trend_gap": pred.get("trend_gap"),
                 "momentum_20d": pred.get("momentum_20d"),
+                "technical_groups": pred.get("technical_groups", []),
+                "risk_flags": pred.get("risk_flags", []),
+                "atr_pct": pred.get("atr_pct"),
+                "risk_data_basis": pred.get("risk_data_basis", "completed_bars"),
+                "technical_confidence_basis": pred.get("technical_confidence_basis"),
                 # which rule actually produced the direction (A-shares pick one
                 # per stock; HK/US fall back to price vs MA50) so the page can say so
                 "strategy_rule": pred.get("strategy_rule"),

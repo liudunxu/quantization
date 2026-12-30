@@ -48,12 +48,12 @@ class PredictionFormatter:
         stock_name = p.get("stock_name", p.get("stock_code", "N/A"))
         stock_code = p.get("stock_code", "N/A")
         direction = p.get("direction", "NEUTRAL")
-        confidence = p.get("confidence", 0) or 0
         rule = p.get("strategy_rule")
-        source = f"逐股规则 {rule}" if rule else "价格 vs MA50"
+        source = f"MA50趋势基线 {rule}" if rule else "价格 vs MA50"
 
         trend = p.get("trend_ma50")
         gap = p.get("trend_gap")
+        gap_str = f"{gap * 100:+.1f}%" if gap is not None else "-"
         if trend in ("up", "down"):
             trend_str = f"{'站上' if trend == 'up' else '跌破'} MA50"
             if gap is not None:
@@ -84,11 +84,11 @@ class PredictionFormatter:
             "  预测结果 (PREDICTION RESULT)",
             "  ══════════════════════════════════════════════════════",
             "",
-            f"  方向 (Direction)    : {direction} {direction_emoji.get(direction, '')}",
+            f"  中期趋势方向        : {direction} {direction_emoji.get(direction, '')}",
             f"  信号 (Signal)       : {direction_label.get(direction, 'N/A')}",
             f"  方向来源            : {source}",
-            f"  趋势强度            : {confidence:.1%}",
-            "                        （价格偏离自身 MA50 的幅度，不是上涨概率）",
+            f"  MA50乖离            : {gap_str}",
+            "                        （实际偏离幅度，不是上涨概率）",
             "",
             "  ══════════════════════════════════════════════════════",
             "  趋势信号 (TREND SIGNALS)",
@@ -96,9 +96,26 @@ class PredictionFormatter:
             "",
             f"  价格 vs MA50        : {trend_str}",
             f"  20日动量            : {m20_str}",
-            f"  技术面多数票        : {tech_str}",
+            f"  技术面分组投票      : {tech_str}",
             "",
         ]
+
+        risk_flags = p.get("risk_flags") or []
+        if risk_flags:
+            lines.extend([
+                "  ══════════════════════════════════════════════════════",
+                "  短期风险（仅基于已完成收盘K线，不改MA50主方向）",
+                "  ══════════════════════════════════════════════════════",
+                "",
+            ])
+            for flag in risk_flags[:8]:
+                age = flag.get("age_sessions", 0)
+                when = flag.get("date") or "最近"
+                if age:
+                    when += f"（{age}个交易日前）"
+                lines.append(f"  - [{when}] {flag.get('label', '风险提示')}："
+                             f"{flag.get('detail', '')}")
+            lines.append("")
 
         for key, title in (("bullish_factors", "看涨因素 (BULLISH FACTORS)"),
                            ("bearish_factors", "看跌因素 (BEARISH FACTORS)")):
